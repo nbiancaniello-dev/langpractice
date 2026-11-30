@@ -1,0 +1,9 @@
+fastapi>=0.165,<1
+uvicorn[standard]>=0.30
+pydantic-settings>=2.4
+psycopg[binary,pool]>=3.2
+langchain>=1.5,<2
+langgraph>=1.2,<2
+langchain-google-genai>=4.5,<5
+langchain-postgres>=0.0.19
+langgraph-checkpoint-postgres>=3.2,<4
