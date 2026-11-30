@@ -23,16 +23,29 @@ can quote figures without guessing.
 from __future__ import annotations
 
 import json
+from datetime import date, datetime
 from typing import Annotated, Any
+from zoneinfo import ZoneInfo
 
 from langchain_core.tools import tool
 from pydantic import Field
 
 from app import store_repo
+from app.config import get_settings
 
 
 def _json(data: Any) -> str:
     return json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+
+
+def reference_date() -> date | None:
+    """The pinned "today" (STORE_REFERENCE_DATE), or None to use the real date."""
+    return get_settings().store_reference_date
+
+
+def store_today() -> date:
+    """What the owner's tools consider "today", in the store's time zone."""
+    return reference_date() or datetime.now(ZoneInfo(store_repo.STORE_TZ)).date()
 
 
 @tool
@@ -82,7 +95,7 @@ def productos_mas_vendidos(
     unidades vendidas y luego por ingresos (en pesos argentinos). No incluye
     pedidos cancelados.
     """
-    rows = store_repo.top_products(days=dias, limit=limite)
+    rows = store_repo.top_products(days=dias, limit=limite, reference_date=reference_date())
     return _json({"dias": dias, "productos": rows})
 
 
@@ -96,7 +109,7 @@ def resumen_de_ventas(
     argentinos), cantidad de pedidos, ticket promedio e ingresos por categoría.
     No incluye pedidos cancelados.
     """
-    return _json(store_repo.sales_summary(days=dias))
+    return _json(store_repo.sales_summary(days=dias, reference_date=reference_date()))
 
 
 # Explicit allow-lists. The graph binds one of these depending on the role.

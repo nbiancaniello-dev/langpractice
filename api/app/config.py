@@ -1,5 +1,7 @@
+from datetime import date
 from functools import lru_cache
 
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -18,6 +20,15 @@ class Settings(BaseSettings):
 
     database_url: str = "postgresql://tienda:tienda@localhost:5432/tienda"
     docs_dir: str = "../data/docs"
+
+    # Optional fixed "today" (ISO date) for the owner's sales tools. The seed data
+    # ends on 2026-11-30, so pinning the date keeps "last 30 days" meaningful in demos.
+    store_reference_date: date | None = None
+
+    @field_validator("store_reference_date", mode="before")
+    @classmethod
+    def _empty_date_is_none(cls, value: object) -> object:
+        return None if value == "" else value
 
     @property
     def gemini_configured(self) -> bool:

@@ -27,7 +27,7 @@ from langchain_core.retrievers import BaseRetriever
 from langchain_core.runnables import Runnable, RunnableLambda, RunnablePassthrough
 from langchain_postgres import PGVector
 from langchain_text_splitters import MarkdownHeaderTextSplitter, RecursiveCharacterTextSplitter
-from sqlalchemy import Engine, create_engine
+from sqlalchemy import Engine, create_engine, inspect, text
 
 COLLECTION_NAME = "store_docs"
 
@@ -126,6 +126,40 @@ def ingest_documents(
     )
     store.add_documents(chunks)
     return {"documents": len(docs), "chunks": len(chunks)}
+
+
+def count_chunks(connection: str, collection_name: str = COLLECTION_NAME) -> int:
+    """Number of stored chunks in a collection (0 if PGVector's tables don't exist yet)."""
+    engine = get_engine(connection)
+    if not inspect(engine).has_table("langchain_pg_embedding"):
+        return 0
+    with engine.connect() as conn:
+        return conn.execute(
+            text(
+                """
+                SELECT count(*) FROM langchain_pg_embedding e
+                JOIN langchain_pg_collection c ON c.uuid = e.collection_id
+                WHERE c.name = :name
+                """
+            ),
+            {"name": collection_name},
+        ).scalar_one()
+
+
+def ensure_ingested(
+    docs_dir: str | Path,
+    embeddings: Embeddings,
+    connection: str,
+    collection_name: str = COLLECTION_NAME,
+) -> dict[str, int] | None:
+    """Ingest the documents only if the collection is empty.
+
+    Returns the ingest counts, or None when the collection already had chunks.
+    The API calls this before the first chat, so no manual `POST /ingest` is needed.
+    """
+    if count_chunks(connection, collection_name) > 0:
+        return None
+    return ingest_documents(docs_dir, embeddings, connection, collection_name)
 
 
 # --- Retrieve ---------------------------------------------------------------
