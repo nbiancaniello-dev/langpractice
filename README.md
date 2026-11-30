@@ -32,6 +32,7 @@ It runs with one `docker compose up` (FastAPI + React + Postgres/pgvector) and u
 | LCEL: `ChatPromptTemplate \| model \| StrOutputParser`, `RunnablePassthrough.assign` | [`api/app/rag.py`](api/app/rag.py) (`build_answer_chain`) |
 | Tools with `@tool`, schemas from type hints and docstrings | [`api/app/tools.py`](api/app/tools.py) |
 | Structured output (`with_structured_output` + Pydantic) | [`api/app/graph.py`](api/app/graph.py) (`IntentClassification`, `classify_intent`) |
+| Model fallbacks (`with_fallbacks`, `ModelFallbackMiddleware`) | [`api/app/graph.py`](api/app/graph.py) (`build_graph`), [`api/app/llm.py`](api/app/llm.py) |
 | Tool-calling agents (`create_agent`) with a fixed tool list each | [`api/app/graph.py`](api/app/graph.py) (`build_graph`) |
 | Fake chat models and embeddings for tests | [`api/tests/test_graph.py`](api/tests/test_graph.py) (`ScriptedChatModel`), [`api/tests/test_rag.py`](api/tests/test_rag.py) |
 
@@ -243,6 +244,8 @@ curl -X POST http://localhost:8000/chat -H 'Content-Type: application/json' \
 - `role` must be `cliente` or `dueno`; `message` is 1 to 2000 characters. Anything else is a 422.
 - 503 when `GOOGLE_API_KEY` is not set or the checkpoint database can't be reached. `detail` says which, in Spanish, and the UI shows it.
 - 500 with a JSON `detail` when the turn itself fails (for example Gemini rejects the key or a quota is exceeded). The API log has the traceback.
+
+**Gemini timeouts and fallback.** Each Gemini call gives up after `GEMINI_TIMEOUT_SECONDS` (25) with at most `GEMINI_MAX_RETRIES` (2) attempts, so a busy model fails fast instead of hanging. If the main model (`GEMINI_CHAT_MODEL`) fails, for example with "503 UNAVAILABLE: high demand", the graph retries the same step with `GEMINI_FALLBACK_MODEL` (`gemini-3.5-flash-lite`). Quota, invalid key, unknown model and timeout errors reach the UI as clear Spanish messages (429/503/504).
 
 **`STORE_REFERENCE_DATE`.** The seed orders end on 2026-11-30. `.env.example` pins "today" to that date so "best sellers of the last 30 days" has data in a demo. Leave it empty to use the real date.
 

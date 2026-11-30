@@ -425,3 +425,49 @@ def test_chat_503_when_the_checkpointer_setup_fails_again(monkeypatch):
     res = client.post("/chat", json={"thread_id": "t1", "role": "cliente", "message": "Hola"})
     assert res.status_code == 503
     assert "base de datos" in res.json()["detail"]
+
+
+# --- Fallback model -----------------------------------------------------------
+
+
+class OverloadedChatModel(ScriptedChatModel):
+    """Behaves like Gemini answering "503 UNAVAILABLE: high demand" to every call."""
+
+    def _generate(self, messages, stop=None, run_manager=None, **kwargs) -> ChatResult:
+        raise RuntimeError("503 UNAVAILABLE. This model is currently experiencing high demand.")
+
+    def with_structured_output(self, schema, **kwargs):
+        def fail(_prompt):
+            raise RuntimeError("503 UNAVAILABLE. This model is currently experiencing high demand.")
+
+        return RunnableLambda(fail)
+
+
+def make_graph_with_fallback(fallback: ScriptedChatModel):
+    return graph.build_graph(
+        OverloadedChatModel(), FakeRetriever(), InMemorySaver(), fallback_model=fallback
+    )
+
+
+def test_fallback_model_answers_faq_when_the_main_model_is_overloaded():
+    fallback = ScriptedChatModel(intents=["faq"], replies=["Los sábados abrimos de 9 a 14."])
+    result = graph.ask(make_graph_with_fallback(fallback), "t-fb-1", "cliente", "¿Abren los sábados?")
+    assert result["intent"] == "faq"
+    assert result["answer"] == "Los sábados abrimos de 9 a 14."
+
+
+def test_fallback_model_runs_the_agents_too():
+    fallback = ScriptedChatModel(
+        intents=["order_status"], replies=["Pasame el número de pedido y tu email, por favor."]
+    )
+    result = graph.ask(make_graph_with_fallback(fallback), "t-fb-2", "cliente", "¿Dónde está mi pedido?")
+    assert result["intent"] == "order_status"
+    assert "número de pedido" in result["answer"]
+    # The fallback agent still gets the customer tools only.
+    assert fallback.bound_tools and all(names == ["consultar_pedido"] for names in fallback.bound_tools)
+
+
+def test_without_fallback_the_overload_error_propagates():
+    overloaded_graph = graph.build_graph(OverloadedChatModel(), FakeRetriever(), InMemorySaver())
+    with pytest.raises(RuntimeError, match="UNAVAILABLE"):
+        graph.ask(overloaded_graph, "t-fb-3", "cliente", "Hola")

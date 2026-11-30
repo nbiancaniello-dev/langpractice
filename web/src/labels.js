@@ -35,6 +35,9 @@ export function errorMessage(err) {
     case 'unavailable':
       return 'El chat todavía no está disponible en este servidor. Se habilita cuando la API publique /chat.'
     default:
+      // 429 (Gemini quota), 504 (Gemini too slow) and 500 come with a Spanish detail from the API.
+      if (err?.message) return err.message
+      if (err?.status === 504) return 'El asistente tardó demasiado en responder. Probá de nuevo en unos segundos.'
       return 'El asistente tuvo un problema al responder. Probá de nuevo en unos segundos.'
   }
 }

@@ -118,6 +118,12 @@ def ingest() -> IngestResult:
         counts = rag.ingest_documents(settings.docs_dir, llm.get_embeddings(settings), settings.database_url)
     except FileNotFoundError as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
+    except Exception as exc:
+        known = llm.describe_gemini_error(exc)
+        if known is None:
+            raise
+        logger.exception("Ingest failed")
+        raise HTTPException(status_code=known[0], detail=known[1]) from exc
     return IngestResult(**counts)
 
 
@@ -154,12 +160,16 @@ def load_chat_graph(app: FastAPI) -> CompiledStateGraph:
     with _graph_lock:
         if getattr(app.state, "chat_graph", None) is None:
             embeddings = llm.get_embeddings(settings)
+            logger.info("Preparing the chat graph (indexes the store documents if needed)...")
             indexed = rag.ensure_ingested(settings.docs_dir, embeddings, settings.database_url)
             if indexed:
                 logger.info("Indexed store documents on first use: %s", indexed)
             retriever = rag.build_retriever(embeddings, settings.database_url)
             app.state.chat_graph = graph.build_graph(
-                llm.get_chat_model(settings), retriever, checkpointer
+                llm.get_chat_model(settings),
+                retriever,
+                checkpointer,
+                fallback_model=llm.get_fallback_chat_model(settings),
             )
         return app.state.chat_graph
 
@@ -202,6 +212,10 @@ def chat(
         # on first use) or a database failure mid-turn.
         # Log the details and give the client a JSON error instead of a bare 500.
         logger.exception("Chat turn failed (thread_id=%s, role=%s)", body.thread_id, body.role)
+        known = llm.describe_gemini_error(exc)
+        if known:
+            status, detail = known
+            raise HTTPException(status_code=status, detail=detail) from exc
         raise HTTPException(
             status_code=500,
             detail="El asistente tuvo un problema al responder. Probá de nuevo en unos segundos.",
