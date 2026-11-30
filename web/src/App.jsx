@@ -196,6 +196,7 @@ export default function App() {
           onChange={(e) => setInput(e.target.value)}
           placeholder="Escribí tu consulta…"
           aria-label="Mensaje"
+          maxLength={2000}
           autoComplete="off"
           enterKeyHint="send"
         />

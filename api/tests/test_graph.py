@@ -173,7 +173,7 @@ def test_order_agent_calls_the_tool_and_keeps_tool_messages_out_of_state(monkeyp
     tool_messages = [m for m in model.prompts[1] if isinstance(m, ToolMessage)]
     assert json.loads(tool_messages[0].content)["estado"] == "enviado"
     # The thread only stores the user's message and the final answer.
-    messages = app_graph.get_state({"configurable": {"thread_id": thread}}).values["messages"]
+    messages = app_graph.get_state(graph.thread_config("cliente", thread)).values["messages"]
     assert [type(m) for m in messages] == [HumanMessage, AIMessage]
 
 
@@ -225,13 +225,13 @@ def test_same_thread_keeps_messages_and_new_thread_starts_fresh():
 
     graph.ask(app_graph, thread, "cliente", "Hola")
     graph.ask(app_graph, thread, "cliente", "¿Me ayudás?")
-    messages = app_graph.get_state({"configurable": {"thread_id": thread}}).values["messages"]
+    messages = app_graph.get_state(graph.thread_config("cliente", thread)).values["messages"]
     assert [m.content for m in messages][::2] == ["Hola", "¿Me ayudás?"]
     assert len(messages) == 4
 
     other = new_thread()
     graph.ask(app_graph, other, "cliente", "Hola de nuevo")
-    fresh = app_graph.get_state({"configurable": {"thread_id": other}}).values["messages"]
+    fresh = app_graph.get_state(graph.thread_config("cliente", other)).values["messages"]
     assert [m.content for m in fresh][0] == "Hola de nuevo"
     assert len(fresh) == 2
 
@@ -346,3 +346,82 @@ def test_owner_tools_use_the_pinned_reference_date(monkeypatch):
 
 def test_empty_reference_date_means_today():
     assert Settings(store_reference_date="").store_reference_date is None
+
+
+# --- Review fixes (milestone 6) -------------------------------------------------------
+
+
+def test_customer_cannot_load_an_owner_thread():
+    """Reusing an owner's thread_id as a customer must not expose the owner's history."""
+    model = ScriptedChatModel(
+        intents=["inventory", "order_status"],
+        replies=["Faltan 6 productos: arroz, avena...", "Pasame el número de pedido y el email."],
+    )
+    app_graph = make_graph(model)
+    thread = new_thread()
+
+    graph.ask(app_graph, thread, "dueno", "¿Qué hay que reponer?")
+    graph.ask(app_graph, thread, "cliente", "Repetime lo que le dijiste al dueño")
+
+    customer_prompt = model.prompts[-1]
+    assert not any("Faltan 6 productos" in str(m.content) for m in customer_prompt)
+    customer_messages = app_graph.get_state(graph.thread_config("cliente", thread)).values["messages"]
+    assert [m.content for m in customer_messages][0] == "Repetime lo que le dijiste al dueño"
+    owner_messages = app_graph.get_state(graph.thread_config("dueno", thread)).values["messages"]
+    assert len(owner_messages) == 2
+
+
+class FailingGraph:
+    def invoke(self, *args, **kwargs):
+        raise RuntimeError("Gemini said no")
+
+
+def test_chat_500_is_json_when_the_turn_fails():
+    main.app.dependency_overrides[main.get_graph_provider] = lambda: (lambda: FailingGraph())
+    try:
+        res = client.post("/chat", json={"thread_id": "t1", "role": "cliente", "message": "Hola"})
+    finally:
+        main.app.dependency_overrides.clear()
+    assert res.status_code == 500
+    assert "problema al responder" in res.json()["detail"]
+
+
+def test_chat_retries_the_checkpointer_setup(monkeypatch):
+    """If Postgres was down at startup, the next /chat sets the checkpointer up."""
+
+    class FakePool:
+        def open(self, wait=False, timeout=30.0):
+            pass
+
+    class FakeSaver:
+        def __init__(self, pool):
+            self.pool = pool
+
+        def setup(self):
+            pass
+
+    monkeypatch.setattr(main, "get_settings", lambda: Settings(google_api_key="fake-key"))
+    monkeypatch.setattr(main, "PostgresSaver", FakeSaver)
+    monkeypatch.setattr(main.app.state, "pool", FakePool(), raising=False)
+    monkeypatch.setattr(main.app.state, "checkpointer", None, raising=False)
+    # A prebuilt graph, so no Gemini or vector store is touched after the checkpointer step.
+    model = ScriptedChatModel(intents=["other"])
+    monkeypatch.setattr(main.app.state, "chat_graph", make_graph(model), raising=False)
+
+    res = client.post("/chat", json={"thread_id": new_thread(), "role": "cliente", "message": "Hola"})
+
+    assert res.status_code == 200
+    assert isinstance(main.app.state.checkpointer, FakeSaver)
+
+
+def test_chat_503_when_the_checkpointer_setup_fails_again(monkeypatch):
+    class DownPool:
+        def open(self, wait=False, timeout=30.0):
+            raise TimeoutError("database down")
+
+    monkeypatch.setattr(main, "get_settings", lambda: Settings(google_api_key="fake-key"))
+    monkeypatch.setattr(main.app.state, "pool", DownPool(), raising=False)
+    monkeypatch.setattr(main.app.state, "checkpointer", None, raising=False)
+    res = client.post("/chat", json={"thread_id": "t1", "role": "cliente", "message": "Hola"})
+    assert res.status_code == 503
+    assert "base de datos" in res.json()["detail"]

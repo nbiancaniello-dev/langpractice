@@ -6,6 +6,7 @@ Skipped when the database isn't reachable (`docker compose up -d db`).
 import json
 from datetime import date
 
+import psycopg
 import pytest
 
 from app import db, store_repo
@@ -91,3 +92,9 @@ def test_consultar_pedido_tool_returns_json():
     assert ok["encontrado"] is True and ok["estado"] == "enviado"
     bad = json.loads(consultar_pedido.invoke({"numero": "P-1038", "email": "otra@example.com"}))
     assert bad == {"encontrado": False, "mensaje": bad["mensaje"]}
+
+
+def test_repo_connections_are_read_only():
+    with store_repo._connect() as conn:
+        with pytest.raises(psycopg.errors.ReadOnlySqlTransaction):
+            conn.execute("UPDATE productos SET stock = stock WHERE false")

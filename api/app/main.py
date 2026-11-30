@@ -18,14 +18,37 @@ from app.config import get_settings
 logger = logging.getLogger("uvicorn.error")
 
 
+def init_checkpointer(app: FastAPI, timeout: float = 10) -> PostgresSaver | None:
+    """Create the LangGraph checkpointer on the app's pool and run its migrations.
+
+    `PostgresSaver.setup()` is idempotent (it runs pending migrations only).
+    Returns None (and logs why) if Postgres can't be reached. The lifespan calls
+    this at startup, and `/chat` calls it again while it is still None, so the API
+    recovers by itself when the database comes up after it.
+    """
+    pool = getattr(app.state, "pool", None)
+    if pool is None:
+        return None
+    try:
+        pool.open(wait=True, timeout=timeout)  # safe to call on an already open pool
+        checkpointer = PostgresSaver(pool)
+        checkpointer.setup()
+    except Exception:
+        logger.exception("Could not set up the LangGraph checkpointer; /chat will return 503")
+        return None
+    app.state.checkpointer = checkpointer
+    logger.info("LangGraph checkpointer ready (PostgresSaver)")
+    return checkpointer
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Open a Postgres pool for the LangGraph checkpointer and create its tables.
+    """Own the Postgres pool used by the LangGraph checkpointer for the app's lifetime.
 
-    `PostgresSaver.setup()` is idempotent (it runs pending migrations only). If the
-    database is unreachable the API still starts; /chat answers 503 until a restart.
+    The pool is opened at startup and closed on shutdown. If the database is
+    unreachable the API still starts; /chat answers 503 until it can connect.
     """
-    pool = ConnectionPool(
+    app.state.pool = ConnectionPool(
         conninfo=get_settings().database_url,
         min_size=1,
         max_size=10,
@@ -35,18 +58,12 @@ async def lifespan(app: FastAPI):
     )
     app.state.checkpointer = None
     app.state.chat_graph = None
-    try:
-        pool.open(wait=True, timeout=10)
-        checkpointer = PostgresSaver(pool)
-        checkpointer.setup()
-        app.state.checkpointer = checkpointer
-        logger.info("LangGraph checkpointer ready (PostgresSaver)")
-    except Exception:
-        logger.exception("Could not set up the LangGraph checkpointer; /chat will return 503")
+    init_checkpointer(app)
     try:
         yield
     finally:
-        pool.close()
+        app.state.pool.close()
+        app.state.pool = None
 
 
 app = FastAPI(
@@ -127,9 +144,12 @@ def load_chat_graph(app: FastAPI) -> CompiledStateGraph:
         )
     checkpointer = getattr(app.state, "checkpointer", None)
     if checkpointer is None:
+        with _graph_lock:
+            checkpointer = getattr(app.state, "checkpointer", None) or init_checkpointer(app, timeout=3)
+    if checkpointer is None:
         raise HTTPException(
             status_code=503,
-            detail="La base de datos de conversaciones no está disponible. Revisá que Postgres esté corriendo y reiniciá la API.",
+            detail="La base de datos de conversaciones no está disponible. Revisá que Postgres esté corriendo y probá de nuevo.",
         )
     with _graph_lock:
         if getattr(app.state, "chat_graph", None) is None:
@@ -172,5 +192,18 @@ def chat(
     graph_provider: Annotated[GraphProvider, Depends(get_graph_provider)],
 ) -> ChatResponse:
     """One chat turn. The conversation is kept per `thread_id` by the checkpointer."""
-    chat_graph = graph_provider()
-    return ChatResponse(**graph.ask(chat_graph, body.thread_id, body.role, body.message))
+    try:
+        chat_graph = graph_provider()  # 503 when Gemini or Postgres isn't available
+        result = graph.ask(chat_graph, body.thread_id, body.role, body.message)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        # Gemini errors (invalid key, quota, timeouts, also while indexing the documents
+        # on first use) or a database failure mid-turn.
+        # Log the details and give the client a JSON error instead of a bare 500.
+        logger.exception("Chat turn failed (thread_id=%s, role=%s)", body.thread_id, body.role)
+        raise HTTPException(
+            status_code=500,
+            detail="El asistente tuvo un problema al responder. Probá de nuevo en unos segundos.",
+        ) from exc
+    return ChatResponse(**result)

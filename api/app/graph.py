@@ -284,11 +284,27 @@ def build_graph(
     return builder.compile(checkpointer=checkpointer)
 
 
+def checkpoint_thread_id(role: Role, thread_id: str) -> str:
+    """The checkpointer key for a client's `thread_id`: one namespace per role.
+
+    The thread id comes from the client, so without this a customer could send the
+    id of an owner's conversation and have the graph load its history (stock and
+    sales answers) into the customer's agents. With the role in the key, a
+    customer request can only ever read customer threads.
+    """
+    return f"{role}:{thread_id}"
+
+
+def thread_config(role: Role, thread_id: str) -> dict[str, Any]:
+    """LangGraph config that selects the conversation for this role and thread."""
+    return {"configurable": {"thread_id": checkpoint_thread_id(role, thread_id)}}
+
+
 def ask(graph: CompiledStateGraph, thread_id: str, role: Role, message: str) -> dict[str, Any]:
     """Run one chat turn. Returns {answer, intent, sources} (the API contract)."""
     state = graph.invoke(
         {"messages": [HumanMessage(content=message)], "role": role},
-        config={"configurable": {"thread_id": thread_id}},
+        config=thread_config(role, thread_id),
     )
     return {
         "answer": _text(state["messages"][-1]),

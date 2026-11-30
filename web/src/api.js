@@ -8,7 +8,7 @@ export const MOCK_API = import.meta.env.VITE_MOCK_API === 'true'
 /**
  * Error thrown by the API client. `kind` lets the UI pick a message:
  * - `network`: the request never reached the server
- * - `unconfigured`: 503, the API is up but Gemini is not configured
+ * - `unconfigured`: 503, the API is up but Gemini or its database is not available (`message` says which)
  * - `unavailable`: 404, the chat endpoint does not exist yet
  * - `server`: any other non-2xx answer
  */
