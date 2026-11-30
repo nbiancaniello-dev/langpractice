@@ -1,8 +1,8 @@
-from fastapi import FastAPI, Response
+from fastapi import FastAPI, HTTPException, Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-from app import db
+from app import db, llm, rag
 from app.config import get_settings
 
 app = FastAPI(
@@ -36,3 +36,24 @@ def health(response: Response) -> Health:
         database="ok" if database_ok else "unreachable",
         gemini_configured=get_settings().gemini_configured,
     )
+
+
+class IngestResult(BaseModel):
+    documents: int
+    chunks: int
+
+
+@app.post("/ingest", response_model=IngestResult)
+def ingest() -> IngestResult:
+    """Re-index the Markdown files in DOCS_DIR into the vector store (replaces the old index)."""
+    settings = get_settings()
+    if not settings.gemini_configured:
+        raise HTTPException(
+            status_code=503,
+            detail="GOOGLE_API_KEY is not set, so documents can't be embedded. Add it to .env and restart the API.",
+        )
+    try:
+        counts = rag.ingest_documents(settings.docs_dir, llm.get_embeddings(settings), settings.database_url)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    return IngestResult(**counts)

@@ -64,11 +64,34 @@ api/            FastAPI app (LangChain/LangGraph code goes in app/)
     main.py     endpoints
     config.py   settings from environment variables
     db.py       Postgres helpers
+    llm.py      Gemini chat model + embeddings factories
+    rag.py      document ingestion, retriever and the RAG answer chain
   tests/
 web/            React (Vite) UI, served by nginx in Docker
 db/init/        schema + seed SQL (products, customers, orders, `ventas` view)
 data/docs/      store documents (Markdown) used by the RAG
 ```
+
+## How RAG works here
+
+The assistant answers store questions (hours, shipping, returns, payments) from the Markdown files in `data/docs/`. The code is in `api/app/rag.py`.
+
+1. **Ingest** (`POST /ingest`). Each file is loaded as a LangChain `Document` with `source` set to its file name (`README.md` is skipped). `MarkdownHeaderTextSplitter` splits it by `#`/`##`/`###` headers and keeps them as metadata (`h1`, `h2`, `h3`), then `RecursiveCharacterTextSplitter` cuts long sections to about 1000 characters. Gemini (`gemini-embedding-001`, 768 dimensions) embeds each chunk, and `PGVector` stores it in Postgres in the `store_docs` collection. Ingesting again drops and rebuilds the collection, so nothing is duplicated.
+2. **Retrieve**. The vector store becomes a retriever that returns the 4 chunks closest to the question (cosine distance).
+3. **Answer**. An LCEL chain fills a Spanish prompt with the chunks and the question and sends it to the Gemini chat model. The prompt tells the model to answer only from that context and to say so when the answer isn't there. The chain keeps the retrieved chunks, so the response lists their file names as `sources`.
+
+```
+question ─► retriever ─► chunks ─► prompt(context, question) ─► Gemini ─► answer
+                           └──────────────────────────────────────────► sources
+```
+
+After editing the documents, re-index them:
+
+```bash
+curl -X POST http://localhost:8000/ingest      # {"documents": 5, "chunks": 19}
+```
+
+`POST /ingest` returns 503 if `GOOGLE_API_KEY` is not set. The tests use LangChain's fake embeddings and chat models, so they never call Gemini.
 
 ## Seed data
 
@@ -88,7 +111,7 @@ Sample questions:
 ## Roadmap
 
 - [x] 1. Scaffold: docker compose, `/health`, seed data, UI skeleton
-- [ ] 2. Document ingestion + RAG answers with sources
+- [x] 2. Document ingestion + RAG answers with sources
 - [ ] 3. Intent classifier + routed LangGraph graph + Postgres checkpointer (`POST /chat`)
 - [ ] 4. Order lookup and owner tools (stock, sales)
 - [ ] 5. UI wired to the chat: intent and sources shown per answer
