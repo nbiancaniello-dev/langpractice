@@ -166,7 +166,10 @@ def load_chat_graph(app: FastAPI) -> CompiledStateGraph:
                 logger.info("Indexed store documents on first use: %s", indexed)
             retriever = rag.build_retriever(embeddings, settings.database_url)
             app.state.chat_graph = graph.build_graph(
-                llm.get_chat_model(settings), retriever, checkpointer
+                llm.get_chat_model(settings),
+                retriever,
+                checkpointer,
+                fallback_model=llm.get_fallback_chat_model(settings),
             )
         return app.state.chat_graph
 

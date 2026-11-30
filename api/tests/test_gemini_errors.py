@@ -65,3 +65,17 @@ def test_chat_returns_429_with_a_spanish_message_on_quota_errors():
         main.app.dependency_overrides.clear()
     assert res.status_code == 429
     assert "GEMINI_CHAT_MODEL" in res.json()["detail"]
+
+
+def test_overloaded_model_maps_to_503():
+    exc = RuntimeError("503 UNAVAILABLE. This model is currently experiencing high demand.")
+    status, detail = llm.describe_gemini_error(exc, SETTINGS)
+    assert status == 503
+    assert "demanda" in detail
+
+
+def test_fallback_model_factory():
+    assert llm.get_fallback_chat_model(SETTINGS).model.endswith("gemini-3.5-flash-lite")
+    assert llm.get_fallback_chat_model(SETTINGS.model_copy(update={"gemini_fallback_model": ""})) is None
+    same = SETTINGS.model_copy(update={"gemini_fallback_model": SETTINGS.gemini_chat_model})
+    assert llm.get_fallback_chat_model(same) is None

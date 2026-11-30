@@ -41,6 +41,15 @@ def get_chat_model(settings: Settings | None = None) -> BaseChatModel:
     )
 
 
+def get_fallback_chat_model(settings: Settings | None = None) -> BaseChatModel | None:
+    """The backup chat model (GEMINI_FALLBACK_MODEL), or None when it is disabled."""
+    settings = settings or get_settings()
+    name = settings.gemini_fallback_model.strip()
+    if not name or name == settings.gemini_chat_model:
+        return None
+    return get_chat_model(settings.model_copy(update={"gemini_chat_model": name}))
+
+
 def get_embeddings(settings: Settings | None = None) -> Embeddings:
     """Build the Gemini embeddings model used to index and search documents.
 
@@ -64,6 +73,7 @@ _QUOTA_MARKERS = ("RESOURCE_EXHAUSTED", "429", "quota")
 _AUTH_MARKERS = ("API key not valid", "API_KEY_INVALID", "PERMISSION_DENIED", "UNAUTHENTICATED")
 _NOT_FOUND_MARKERS = ("NOT_FOUND", "is not found", "not supported for")
 _TIMEOUT_MARKERS = ("timed out", "Timeout", "DEADLINE_EXCEEDED")
+_OVERLOADED_MARKERS = ("UNAVAILABLE", "high demand", "overloaded", "503")
 
 
 def _error_chain(exc: BaseException) -> list[BaseException]:
@@ -98,6 +108,12 @@ def describe_gemini_error(exc: BaseException, settings: Settings | None = None) 
         return 503, (
             f"Gemini no encontró el modelo '{settings.gemini_chat_model}' o '{settings.gemini_embedding_model}' "
             "para tu clave. Cambiá GEMINI_CHAT_MODEL o GEMINI_EMBEDDING_MODEL en .env."
+        )
+    if any(m in text for m in _OVERLOADED_MARKERS):
+        return 503, (
+            "Gemini está con mucha demanda en este momento y no pudo responder. "
+            "Probá de nuevo en unos segundos. Si sigue pasando, cambiá GEMINI_CHAT_MODEL "
+            "o GEMINI_FALLBACK_MODEL en .env."
         )
     if "ModelTimeoutError" in names or any(m in text for m in _TIMEOUT_MARKERS):
         return 504, "Gemini tardó demasiado en responder. Probá de nuevo en unos segundos."

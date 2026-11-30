@@ -13,6 +13,9 @@ class Settings(BaseSettings):
     google_api_key: str = ""
     gemini_chat_model: str = "gemini-3.6-flash"
     gemini_embedding_model: str = "gemini-embedding-001"
+    # Used automatically when a call to the main model fails (e.g. "503 UNAVAILABLE:
+    # high demand"). Leave empty to disable the fallback.
+    gemini_fallback_model: str = "gemini-3.5-flash-lite"
     # gemini-embedding-001 returns 3072 dimensions by default; 768 is one of the
     # sizes Google recommends and keeps the vectors small. Changing it requires
     # re-ingesting the documents.

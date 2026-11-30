@@ -30,6 +30,7 @@ import unicodedata
 from typing import Annotated, Any, Literal, TypedDict
 
 from langchain.agents import create_agent
+from langchain.agents.middleware import ModelFallbackMiddleware
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, AnyMessage, BaseMessage, HumanMessage
 from langchain_core.prompts import ChatPromptTemplate
@@ -221,25 +222,50 @@ def build_graph(
     chat_model: BaseChatModel,
     retriever: BaseRetriever | Runnable,
     checkpointer: BaseCheckpointSaver | None = None,
+    fallback_model: BaseChatModel | None = None,
 ) -> CompiledStateGraph:
-    """Build and compile the store assistant graph."""
+    """Build and compile the store assistant graph.
+
+    `fallback_model` (optional) takes over when a call to `chat_model` fails,
+    e.g. when Google answers "503 UNAVAILABLE: high demand" for the main model.
+    LangChain offers two ways to do this, and both are used here:
+    `Runnable.with_fallbacks()` for plain chains (classifier, RAG answer) and
+    `ModelFallbackMiddleware` for agents built with `create_agent`.
+    """
+    agent_middleware = [ModelFallbackMiddleware(fallback_model)] if fallback_model else []
+    answer_model: Runnable = (
+        chat_model.with_fallbacks([fallback_model]) if fallback_model else chat_model
+    )
 
     # `create_agent` returns a compiled graph (model <-> tools loop). Each agent
     # gets exactly one tool list; the customer agent can't see the owner's tools.
     order_agent = create_agent(
-        chat_model, tools=AGENT_TOOLS["order_agent"], system_prompt=ORDER_AGENT_PROMPT, name="order_agent"
+        chat_model,
+        tools=AGENT_TOOLS["order_agent"],
+        system_prompt=ORDER_AGENT_PROMPT,
+        middleware=agent_middleware,
+        name="order_agent",
     )
 
     def make_owner_agent() -> Runnable:
         # Built per call so the prompt carries the current (or pinned) date.
         prompt = OWNER_AGENT_PROMPT.format(today=store_today().isoformat())
         return create_agent(
-            chat_model, tools=AGENT_TOOLS["owner_agent"], system_prompt=prompt, name="owner_agent"
+            chat_model,
+            tools=AGENT_TOOLS["owner_agent"],
+            system_prompt=prompt,
+            middleware=agent_middleware,
+            name="owner_agent",
         )
 
     def classify_intent(state: ChatState) -> dict[str, Any]:
         # Structured output: the model returns an IntentClassification, not text.
-        classifier = CLASSIFIER_PROMPT | chat_model.with_structured_output(IntentClassification)
+        structured = chat_model.with_structured_output(IntentClassification)
+        if fallback_model:
+            structured = structured.with_fallbacks(
+                [fallback_model.with_structured_output(IntentClassification)]
+            )
+        classifier = CLASSIFIER_PROMPT | structured
         messages = state["messages"]
         history = messages[:-1][-CLASSIFIER_HISTORY:]
         result = classifier.invoke(
@@ -248,7 +274,7 @@ def build_graph(
         return {"intent": result.intent}
 
     def rag_answer(state: ChatState) -> dict[str, Any]:
-        result = rag.answer_question(_last_human_text(state["messages"]), chat_model, retriever)
+        result = rag.answer_question(_last_human_text(state["messages"]), answer_model, retriever)
         sources = [] if says_not_found(result["answer"]) else result["sources"]
         return {"messages": [AIMessage(content=result["answer"])], "sources": sources}
 
