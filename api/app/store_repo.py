@@ -6,7 +6,7 @@ functions, and keeping them separate makes them easy to test on their own.
 Rules followed in this module:
 - Every query is parameterized (`%s` placeholders). SQL is never built by
   string formatting with user input.
-- Nothing here writes to the database.
+- Nothing here writes to the database, and the connections are opened read-only.
 - Dates are computed in the store's time zone (Buenos Aires), so "a day" means
   the same thing to the owner and to the `ventas` view.
 """
@@ -28,6 +28,9 @@ STORE_TZ = "America/Argentina/Buenos_Aires"
 
 def _connect() -> psycopg.Connection:
     conn = psycopg.connect(get_settings().database_url, row_factory=dict_row, connect_timeout=5)
+    # Defense in depth: every transaction on this connection is READ ONLY, so even a
+    # buggy query here could not change the store's data.
+    conn.read_only = True
     # Session time zone drives `fecha::date` inside the `ventas` view.
     conn.execute("SELECT set_config('TimeZone', %s, false)", (STORE_TZ,))
     return conn

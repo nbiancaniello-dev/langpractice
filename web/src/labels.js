@@ -29,6 +29,8 @@ export function errorMessage(err) {
     case 'network':
       return 'No pudimos conectarnos con el servidor. Revisá tu conexión y volvé a intentar.'
     case 'unconfigured':
+      // 503 covers both a missing key and an unreachable database; the API says which.
+      if (err.message) return err.message
       return 'Falta configurar la clave de Gemini (GOOGLE_API_KEY) en el servidor. Agregala en el archivo .env y reiniciá la API.'
     case 'unavailable':
       return 'El chat todavía no está disponible en este servidor. Se habilita cuando la API publique /chat.'

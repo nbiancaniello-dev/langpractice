@@ -11,14 +11,20 @@ services:
     ports:
       - "5432:5432"
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-tienda} -d ${POSTGRES_DB:-tienda}"]
+      # -h 127.0.0.1: check over TCP. While the init scripts run, Postgres only listens
+      # on its Unix socket, so a socket check would pass before the API can connect.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U ${POSTGRES_USER:-tienda} -d ${POSTGRES_DB:-tienda}"]
       interval: 5s
       timeout: 3s
       retries: 10
 
   api:
     build: ./api
-    env_file: .env
+    # Optional, so `docker compose build` and a first `up` work before .env exists
+    # (without GOOGLE_API_KEY the API starts and /chat answers 503).
+    env_file:
+      - path: .env
+        required: false
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER:-tienda}:${POSTGRES_PASSWORD:-tienda}@db:5432/${POSTGRES_DB:-tienda}
       DOCS_DIR: /data/docs

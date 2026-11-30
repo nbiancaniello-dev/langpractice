@@ -1,8 +1,48 @@
 # Asistente de Tienda: LangChain + LangGraph + Gemini
 
-A practice project that shows how **LangChain** and **LangGraph** work together, using a small store assistant as the example. The store is fictional: *Almacén La Esquina*, a grocery shop in Buenos Aires. Store owners and customers both chat with the same assistant. A LangGraph graph classifies each message and sends it to the right branch: answers from the store's documents (RAG), order lookup for customers, or stock and sales tools for the owner.
+[![CI](https://github.com/nbiancaniello-dev/langpractice/actions/workflows/ci.yml/badge.svg)](https://github.com/nbiancaniello-dev/langpractice/actions/workflows/ci.yml)
 
-The UI and the seed data are in Spanish. The code and docs are in English.
+A small, runnable project that shows how **LangChain** and **LangGraph** fit together. It is a chat assistant for a fictional grocery shop in Buenos Aires, *Almacén La Esquina*. Customers ask about store hours, shipping and their orders; the owner asks about stock and sales. One LangGraph graph classifies every message and routes it, by role and intent, to RAG over the store's documents, a customer order agent, an owner agent with read-only SQL tools, or a fixed refusal.
+
+It runs with one `docker compose up` (FastAPI + React + Postgres/pgvector) and uses Google Gemini as the LLM. The UI and the seed data are in Spanish; the code and docs are in English.
+
+| Customer (`cliente`) | Owner (`dueno`) |
+|---|---|
+| ![Customer chat: store hours and shipping answered from the documents, with sources](docs/screenshot-cliente.png) | ![Owner chat: low-stock table and best sellers from the SQL tools](docs/screenshot-dueno.png) |
+
+*Screenshots from the UI's demo mode (canned answers, see [UI demo mode](#ui-demo-mode-no-backend)).*
+
+## Features
+
+- **Two roles, one assistant.** The role comes with each request and the graph's routing code enforces it: a customer never reaches the owner's tools or data.
+- **RAG with sources.** Answers about hours, shipping, returns and payments come from Markdown documents stored in pgvector, and each answer lists the files it used.
+- **Order lookup** that needs the order number *and* the customer's email, and never says whether an order exists under another email.
+- **Owner tools** over SQL: products below minimum stock, best sellers, sales summary. Read-only and parameterized.
+- **Conversation memory** per thread, saved in Postgres by a LangGraph checkpointer, so a follow-up like "mi email es ..." continues the previous turn.
+- **Chat UI** (React): Markdown answers with tables, the detected intent and the sources under each answer, one saved chat per role, and a demo mode that needs no backend.
+- **Tests without an API key**: every LLM and embedding call in the test suite uses fakes. CI runs them on every push.
+
+## What this demonstrates
+
+| LangChain concept | Where |
+|---|---|
+| Chat model and embeddings factories (Gemini), injected everywhere so tests use fakes | [`api/app/llm.py`](api/app/llm.py) |
+| `Document`, `MarkdownHeaderTextSplitter` + `RecursiveCharacterTextSplitter` | [`api/app/rag.py`](api/app/rag.py) (`load_documents`, `split_documents`) |
+| Vector store (`PGVector`) and retriever (`as_retriever`) | [`api/app/rag.py`](api/app/rag.py) (`get_vector_store`, `build_retriever`) |
+| LCEL: `ChatPromptTemplate \| model \| StrOutputParser`, `RunnablePassthrough.assign` | [`api/app/rag.py`](api/app/rag.py) (`build_answer_chain`) |
+| Tools with `@tool`, schemas from type hints and docstrings | [`api/app/tools.py`](api/app/tools.py) |
+| Structured output (`with_structured_output` + Pydantic) | [`api/app/graph.py`](api/app/graph.py) (`IntentClassification`, `classify_intent`) |
+| Tool-calling agents (`create_agent`) with a fixed tool list each | [`api/app/graph.py`](api/app/graph.py) (`build_graph`) |
+| Fake chat models and embeddings for tests | [`api/tests/test_graph.py`](api/tests/test_graph.py) (`ScriptedChatModel`), [`api/tests/test_rag.py`](api/tests/test_rag.py) |
+
+| LangGraph concept | Where |
+|---|---|
+| `StateGraph` with a `TypedDict` state and the `add_messages` reducer | [`api/app/graph.py`](api/app/graph.py) (`ChatState`) |
+| Nodes and conditional edges (routing in plain Python on role + intent) | [`api/app/graph.py`](api/app/graph.py) (`ROUTES`, `route`) |
+| An agent (itself a compiled graph) used inside a node, keeping tool calls out of the parent state | [`api/app/graph.py`](api/app/graph.py) (`run_agent`) |
+| Checkpointer (`PostgresSaver`) and `thread_id` for conversation memory | [`api/app/main.py`](api/app/main.py) (`lifespan`, `init_checkpointer`), [`api/app/graph.py`](api/app/graph.py) (`thread_config`) |
+| `InMemorySaver` for tests | [`api/tests/test_graph.py`](api/tests/test_graph.py) |
+| Drawing the graph (`get_graph().draw_mermaid()`) | [`api/app/graph.py`](api/app/graph.py) (`python -m app.graph`) |
 
 ## Architecture
 
@@ -29,18 +69,41 @@ The role comes from the request and the routing code enforces it, not the LLM. A
 
 ## Quick start
 
-```bash
-cp .env.example .env          # add your GOOGLE_API_KEY
-docker compose up --build
-```
+You need Docker (Docker Desktop on Mac or Windows) and a Gemini API key.
 
-That's all: the first chat message indexes the store documents if the vector store is empty, so there is no manual ingest step. Without a key the app still starts, and `POST /chat` answers 503 (the UI shows a "missing key" message).
+1. **Get a Gemini API key.** Open [Google AI Studio](https://aistudio.google.com/), sign in with a Google account and click **Get API key** (then **Create API key**). The free tier is enough for this project.
+2. **Put it in `.env` at the repo root:**
+
+   ```bash
+   cp .env.example .env
+   # edit .env and set GOOGLE_API_KEY=your-key
+   ```
+
+3. **Start everything:**
+
+   ```bash
+   docker compose up --build
+   ```
+
+That's all: the first chat message indexes the store documents if the vector store is empty, so there is no manual ingest step. Without a key (or without a `.env` file) the app still starts, and `POST /chat` answers 503 (the UI shows a "missing key" message). After adding the key later, run `docker compose up -d api` so the API picks it up.
 
 - UI: http://localhost:8080
 - API docs (Swagger): http://localhost:8000/docs
 - Health: http://localhost:8000/health
 
 The database schema and seed data load automatically the first time the `db` volume is created. To reset it, run `docker compose down -v`.
+
+### Smoke test
+
+With the stack running and a key in `.env`, check the whole flow from a terminal (needs only bash and curl; on Windows use Git Bash or WSL):
+
+```bash
+scripts/smoke_test.sh
+# or through the web container's nginx proxy:
+API_URL=http://localhost:8080/api scripts/smoke_test.sh
+```
+
+It calls `/health`, then asks: a customer FAQ, a customer order lookup (P-1038 with valentina.diaz@example.com), a customer stock question (must be refused), an owner low-stock question, and a two-turn conversation on one `thread_id` (order number first, email second) to check memory. It prints each answer with its intent and a PASS/FAIL hint. Answers come from Gemini, so the hints are keyword checks: read the answers too. Without a key it stops at the first 503 and tells you what to fix.
 
 ## Local development (without Docker for the app)
 
@@ -88,6 +151,9 @@ api/            FastAPI app (LangChain/LangGraph code goes in app/)
 web/            React (Vite) UI, served by nginx in Docker
 db/init/        schema + seed SQL (products, customers, orders, `ventas` view)
 data/docs/      store documents (Markdown) used by the RAG
+scripts/        smoke_test.sh (end-to-end check against a running stack)
+docs/           screenshots
+.github/        CI workflow (pytest, web lint + build, docker compose build)
 ```
 
 ## How RAG works here
@@ -164,22 +230,25 @@ graph TD;
 
 The agents run on a copy of the conversation; only their final answer is added to the graph state, so tool calls and raw tool results are not stored in the thread.
 
-**Memory.** The graph is compiled with a `PostgresSaver` checkpointer (`langgraph-checkpoint-postgres`) on the app database. The FastAPI lifespan opens a `psycopg_pool.ConnectionPool`, runs `checkpointer.setup()` (creates or migrates the checkpoint tables) and closes the pool on shutdown. Each request passes `{"configurable": {"thread_id": ...}}`, so the same `thread_id` continues a conversation and a new one starts fresh. The UI keeps one thread id per role.
+**Memory.** The graph is compiled with a `PostgresSaver` checkpointer (`langgraph-checkpoint-postgres`) on the app database. The FastAPI lifespan opens a `psycopg_pool.ConnectionPool`, runs `checkpointer.setup()` (creates or migrates the checkpoint tables) and closes the pool on shutdown. If Postgres isn't reachable at startup, the next `POST /chat` tries the setup again. Each request runs with `{"configurable": {"thread_id": "<role>:<thread_id>"}}`, so the same `thread_id` continues a conversation and a new one starts fresh. The role is part of the checkpoint key on purpose: a customer who sends the `thread_id` of an owner's conversation gets a new, empty customer thread, never the owner's history. The UI keeps one random thread id per role.
 
 **`POST /chat`**
 
 ```bash
 curl -X POST http://localhost:8000/chat -H 'Content-Type: application/json' \
   -d '{"thread_id": "demo-1", "role": "cliente", "message": "¿Hasta qué hora abren los sábados?"}'
-# {"answer": "...", "intent": "faq", "sources": ["informacion-de-la-tienda.md"]}
+# {"answer": "...", "intent": "faq", "sources": ["sobre-la-tienda.md"]}
 ```
 
 - `role` must be `cliente` or `dueno`; `message` is 1 to 2000 characters. Anything else is a 422.
-- 503 when `GOOGLE_API_KEY` is not set (or the checkpointer could not be set up at startup).
+- 503 when `GOOGLE_API_KEY` is not set or the checkpoint database can't be reached. `detail` says which, in Spanish, and the UI shows it.
+- 500 with a JSON `detail` when the turn itself fails (for example Gemini rejects the key or a quota is exceeded). The API log has the traceback.
 
 **`STORE_REFERENCE_DATE`.** The seed orders end on 2026-11-30. `.env.example` pins "today" to that date so "best sellers of the last 30 days" has data in a demo. Leave it empty to use the real date.
 
-**Tests.** `api/tests/test_graph.py` uses a scripted fake chat model (it supports `bind_tools` and structured output, and records which tools each agent binds), a fake retriever and LangGraph's `InMemorySaver`. It checks every role × intent route, that the customer agent never gets owner tools, the RAG "not found" case, per-thread memory and the `/chat` contract.
+**Tests.** `api/tests/test_graph.py` uses a scripted fake chat model (it supports `bind_tools` and structured output, and records which tools each agent binds), a fake retriever and LangGraph's `InMemorySaver`. It checks every role × intent route, that the customer agent never gets owner tools, that a customer can't load an owner's thread, the RAG "not found" case, per-thread memory and the `/chat` contract with its 422/503/500 errors. `api/tests/test_store_tools.py` and `api/tests/test_rag.py` run against the seeded Postgres (skipped if it isn't running).
+
+**CI.** `.github/workflows/ci.yml` runs on every push and pull request: `api` (Python 3.12, a `pgvector/pgvector:pg17` service loaded with `db/init/*.sql`, then `pytest`; no Gemini key needed), `web` (`npm ci`, `oxlint`, `npm run build`) and `docker` (`docker compose build`).
 
 ## Seed data
 
@@ -207,7 +276,7 @@ Sample questions:
 | `productos_mas_vendidos` | `dias=30`, `limite=5` | Best sellers by units, then revenue (from the `ventas` view). |
 | `resumen_de_ventas` | `dias=30` | Revenue, order count, average ticket, revenue by category. |
 
-Two explicit lists decide who gets what: `CUSTOMER_TOOLS = [consultar_pedido]` and `OWNER_TOOLS` with the other three. The graph binds a list based on the request's role, so a customer's agent never has the owner tools bound and can't call them, whatever the prompt says. All queries are parameterized, cancelled orders are excluded from sales, and dates use the store's time zone (Buenos Aires).
+Two explicit lists decide who gets what: `CUSTOMER_TOOLS = [consultar_pedido]` and `OWNER_TOOLS` with the other three. The graph binds a list based on the request's role, so a customer's agent never has the owner tools bound and can't call them, whatever the prompt says. All queries are fixed and parameterized (the LLM never writes SQL), the connections are opened read-only, cancelled orders are excluded from sales, and dates use the store's time zone (Buenos Aires).
 
 ## Roadmap
 
@@ -216,6 +285,16 @@ Two explicit lists decide who gets what: `CUSTOMER_TOOLS = [consultar_pedido]` a
 - [x] 3. Intent classifier + routed LangGraph graph + Postgres checkpointer (`POST /chat`)
 - [x] 4. Order lookup and owner tools (stock, sales)
 - [x] 5. UI wired to the chat: Markdown answers, intent and sources per answer, chats saved per role, demo mode
-- [ ] 6. Tests + architecture notes
+- [x] 6. Independent review, CI, smoke test and docs
 
-Later: human-in-the-loop approval for refunds, long-term memory, streaming, LangSmith tracing.
+## Next ideas
+
+- **Question rewriting for follow-ups in RAG.** The RAG node only sends the last message to the retriever, so "¿y los domingos?" after a question about hours retrieves poorly. A small "condense question" step that rewrites the follow-up with the history would fix it.
+- **Human-in-the-loop with `interrupt`.** For example, an owner action such as approving a refund pauses the graph with `interrupt()` and resumes with `Command(resume=...)` after a confirmation in the UI.
+- **Streaming.** Stream tokens (`stream_mode="messages"`) to the UI over Server-Sent Events instead of waiting for the full answer.
+- **LangSmith.** Set `LANGSMITH_TRACING=true` and an API key to trace every node, model call and tool call.
+- **Real auth instead of the role in the request.** Today the client says whether it is `cliente` or `dueno`. A real deployment would take the role from a login (for example a JWT) and tie customers to their own orders.
+
+## License
+
+[MIT](LICENSE)
