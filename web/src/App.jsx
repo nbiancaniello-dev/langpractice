@@ -1,5 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
-import { getHealth, sendMessage } from './api.js'
+import { getHealth, MOCK_API, sendMessage } from './api.js'
+import Mensaje, { Escribiendo } from './components/Mensaje.jsx'
+import { errorMessage } from './labels.js'
+import { demoConversations } from './mock.js'
+import { emptyState, loadState, newThreadId, saveState } from './storage.js'
 
 const ROLES = {
   cliente: {
@@ -22,54 +26,89 @@ const ROLES = {
   },
 }
 
-const newThreadId = () => crypto.randomUUID()
+const demoParam = () =>
+  MOCK_API ? new URLSearchParams(window.location.search).get('demo') : null
+
+/** Initial state: saved chats, or sample chats with `?demo` in mock mode. */
+function initialState() {
+  if (demoParam() !== null) {
+    return { ...emptyState(), conversations: demoConversations() }
+  }
+  return loadState()
+}
 
 export default function App() {
-  const [role, setRole] = useState('cliente')
-  const [threads, setThreads] = useState({ cliente: newThreadId(), dueno: newThreadId() })
-  const [conversations, setConversations] = useState({ cliente: [], dueno: [] })
+  const [role, setRole] = useState(() => (demoParam() === 'dueno' ? 'dueno' : 'cliente'))
+  const [{ threads, conversations }, setChat] = useState(initialState)
   const [input, setInput] = useState('')
-  const [loading, setLoading] = useState(false)
+  const [pendingRole, setPendingRole] = useState(null)
   const [health, setHealth] = useState(null)
   const endRef = useRef(null)
+  const inputRef = useRef(null)
 
   const messages = conversations[role]
+  const loading = pendingRole !== null
 
   useEffect(() => {
     getHealth().then(setHealth).catch(() => setHealth({ status: 'down' }))
   }, [])
 
   useEffect(() => {
-    endRef.current?.scrollIntoView({ behavior: 'smooth' })
-  }, [messages])
+    saveState({ threads, conversations })
+  }, [threads, conversations])
 
-  const append = (msg) =>
-    setConversations((c) => ({ ...c, [role]: [...c[role], msg] }))
+  useEffect(() => {
+    endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
+  }, [messages, pendingRole])
 
-  async function submit(text) {
+  const append = (forRole, msg) =>
+    setChat((s) => ({
+      ...s,
+      conversations: { ...s.conversations, [forRole]: [...s.conversations[forRole], msg] },
+    }))
+
+  async function submit(text, { retry = false } = {}) {
     const message = text.trim()
     if (!message || loading) return
-    setInput('')
-    append({ from: 'user', text: message })
-    setLoading(true)
+    // The answer goes to the role that asked, even if the user switches tabs meanwhile.
+    const forRole = role
+    if (retry) {
+      // Drop the error bubble; the user message is already in the chat.
+      setChat((s) => ({
+        ...s,
+        conversations: { ...s.conversations, [forRole]: s.conversations[forRole].slice(0, -1) },
+      }))
+    } else {
+      setInput('')
+      append(forRole, { from: 'user', text: message })
+    }
+    setPendingRole(forRole)
     try {
-      const res = await sendMessage({ threadId: threads[role], role, message })
-      append({ from: 'bot', text: res.answer, intent: res.intent, sources: res.sources ?? [] })
-    } catch {
-      append({
+      const res = await sendMessage({ threadId: threads[forRole], role: forRole, message })
+      append(forRole, {
         from: 'bot',
-        error: true,
-        text: 'El asistente todavía no está disponible. El chat se conecta en el hito 3 del proyecto.',
+        text: res.answer ?? '',
+        intent: res.intent,
+        sources: res.sources ?? [],
       })
+    } catch (err) {
+      append(forRole, { from: 'bot', error: true, text: errorMessage(err), retryText: message })
     } finally {
-      setLoading(false)
+      setPendingRole(null)
+      inputRef.current?.focus()
     }
   }
 
   function nuevaConversacion() {
-    setThreads((t) => ({ ...t, [role]: newThreadId() }))
-    setConversations((c) => ({ ...c, [role]: [] }))
+    setChat((s) => ({
+      threads: { ...s.threads, [role]: newThreadId() },
+      conversations: { ...s.conversations, [role]: [] },
+    }))
+    setInput('')
+    inputRef.current?.focus()
   }
+
+  const last = messages[messages.length - 1]
 
   return (
     <div className="app">
@@ -86,8 +125,10 @@ export default function App() {
           {Object.entries(ROLES).map(([key, r]) => (
             <button
               key={key}
+              type="button"
               role="tab"
               aria-selected={role === key}
+              aria-controls="chat"
               className={role === key ? 'active' : ''}
               onClick={() => setRole(key)}
             >
@@ -95,27 +136,50 @@ export default function App() {
             </button>
           ))}
         </div>
-        <button className="link" onClick={nuevaConversacion}>
+        <button
+          type="button"
+          className="link"
+          onClick={nuevaConversacion}
+          disabled={messages.length === 0 || pendingRole === role}
+        >
           Nueva conversación
         </button>
       </div>
 
-      <main className="chat">
+      <main
+        id="chat"
+        className="chat"
+        role="log"
+        aria-live="polite"
+        aria-relevant="additions"
+        aria-busy={pendingRole === role}
+        aria-label={`Conversación como ${ROLES[role].label}`}
+      >
         {messages.length === 0 ? (
           <div className="empty">
             <p>{ROLES[role].hint}</p>
             <div className="sugerencias">
               {ROLES[role].sugerencias.map((s) => (
-                <button key={s} onClick={() => submit(s)}>
+                <button type="button" key={s} onClick={() => submit(s)} disabled={loading}>
                   {s}
                 </button>
               ))}
             </div>
           </div>
         ) : (
-          messages.map((m, i) => <Mensaje key={i} msg={m} />)
+          messages.map((m, i) => (
+            <Mensaje
+              key={i}
+              msg={m}
+              onRetry={
+                m.error && m === last && m.retryText && !loading
+                  ? () => submit(m.retryText, { retry: true })
+                  : undefined
+              }
+            />
+          ))
         )}
-        {loading && <div className="msg bot typing">Pensando…</div>}
+        {pendingRole === role && <Escribiendo />}
         <div ref={endRef} />
       </main>
 
@@ -127,30 +191,22 @@ export default function App() {
         }}
       >
         <input
+          ref={inputRef}
           value={input}
           onChange={(e) => setInput(e.target.value)}
           placeholder="Escribí tu consulta…"
           aria-label="Mensaje"
+          autoComplete="off"
+          enterKeyHint="send"
         />
         <button type="submit" disabled={loading || !input.trim()}>
           Enviar
         </button>
       </form>
-      <p className="thread">Conversación: {threads[role].slice(0, 8)}</p>
-    </div>
-  )
-}
-
-function Mensaje({ msg }) {
-  return (
-    <div className={`msg ${msg.from}${msg.error ? ' error' : ''}`}>
-      <div className="text">{msg.text}</div>
-      {msg.intent && <span className="intent">intención: {msg.intent}</span>}
-      {msg.sources?.length > 0 && (
-        <div className="sources">
-          Fuentes: {msg.sources.join(', ')}
-        </div>
-      )}
+      <p className="thread">
+        {MOCK_API && <span className="demo">Modo demo: respuestas de prueba</span>}
+        <span>Conversación {threads[role].slice(0, 8)}</span>
+      </p>
     </div>
   )
 }
