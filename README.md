@@ -77,6 +77,8 @@ api/            FastAPI app (LangChain/LangGraph code goes in app/)
     main.py     endpoints
     config.py   settings from environment variables
     db.py       Postgres helpers
+    store_repo.py  read-only SQL for orders, stock and sales
+    tools.py    LangChain @tools + CUSTOMER_TOOLS / OWNER_TOOLS
   tests/
 web/            React (Vite) UI, served by nginx in Docker
 db/init/        schema + seed SQL (products, customers, orders, `ventas` view)
@@ -98,12 +100,25 @@ Sample questions:
 | Dueño | ¿Qué productos están por debajo del stock mínimo? |
 | Dueño | ¿Cuáles fueron los productos más vendidos este mes? |
 
+## Tools
+
+`api/app/tools.py` wraps the read-only queries in `api/app/store_repo.py` as LangChain `@tool`s. The LLM reads each tool's name, Spanish docstring and argument descriptions, and gets compact JSON back.
+
+| Tool | Arguments | Returns |
+|---|---|---|
+| `consultar_pedido` | `numero`, `email` | Status, date, delivery method, tracking code, items and total. Only if the email matches the order's customer; otherwise "not found", without saying whether the order exists. |
+| `productos_bajo_stock` | none | Products below `stock_minimo`, biggest shortfall first. |
+| `productos_mas_vendidos` | `dias=30`, `limite=5` | Best sellers by units, then revenue (from the `ventas` view). |
+| `resumen_de_ventas` | `dias=30` | Revenue, order count, average ticket, revenue by category. |
+
+Two explicit lists decide who gets what: `CUSTOMER_TOOLS = [consultar_pedido]` and `OWNER_TOOLS` with the other three. The graph binds a list based on the request's role, so a customer's agent never has the owner tools bound and can't call them, whatever the prompt says. All queries are parameterized, cancelled orders are excluded from sales, and dates use the store's time zone (Buenos Aires).
+
 ## Roadmap
 
 - [x] 1. Scaffold: docker compose, `/health`, seed data, UI skeleton
 - [ ] 2. Document ingestion + RAG answers with sources
 - [ ] 3. Intent classifier + routed LangGraph graph + Postgres checkpointer (`POST /chat`)
-- [ ] 4. Order lookup and owner tools (stock, sales)
+- [x] 4. Order lookup and owner tools (stock, sales)
 - [x] 5. UI wired to the chat: Markdown answers, intent and sources per answer, chats saved per role, demo mode
 - [ ] 6. Tests + architecture notes
 
