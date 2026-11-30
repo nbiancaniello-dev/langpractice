@@ -34,6 +34,10 @@ def get_chat_model(settings: Settings | None = None) -> BaseChatModel:
     return ChatGoogleGenerativeAI(
         model=settings.gemini_chat_model,
         google_api_key=_require_api_key(settings),
+        # The SDK defaults are 6 retries and no timeout, so a quota error or a
+        # slow response could keep a request open for minutes.
+        timeout=settings.gemini_timeout_seconds,
+        max_retries=settings.gemini_max_retries,
     )
 
 
@@ -49,4 +53,52 @@ def get_embeddings(settings: Settings | None = None) -> Embeddings:
         model=settings.gemini_embedding_model,
         google_api_key=_require_api_key(settings),
         output_dimensionality=settings.gemini_embedding_dimensions,
+        # httpx client options: seconds before an embedding request gives up.
+        client_args={"timeout": settings.gemini_timeout_seconds},
     )
+
+
+# --- Turning Gemini errors into clear API answers ---------------------------
+
+_QUOTA_MARKERS = ("RESOURCE_EXHAUSTED", "429", "quota")
+_AUTH_MARKERS = ("API key not valid", "API_KEY_INVALID", "PERMISSION_DENIED", "UNAUTHENTICATED")
+_NOT_FOUND_MARKERS = ("NOT_FOUND", "is not found", "not supported for")
+_TIMEOUT_MARKERS = ("timed out", "Timeout", "DEADLINE_EXCEEDED")
+
+
+def _error_chain(exc: BaseException) -> list[BaseException]:
+    chain, seen = [], set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        chain.append(exc)
+        exc = exc.__cause__ or exc.__context__
+    return chain
+
+
+def describe_gemini_error(exc: BaseException, settings: Settings | None = None) -> tuple[int, str] | None:
+    """Map a Gemini failure to (HTTP status, Spanish message), or None if it isn't one.
+
+    Both the chat model (typed `Model*Error`s) and the embeddings (a generic error
+    whose text holds Google's status) are covered, so we look at types and text.
+    """
+    settings = settings or get_settings()
+    chain = _error_chain(exc)
+    names = {type(e).__name__ for e in chain}
+    text = " ".join(str(e) for e in chain)
+
+    if "ModelRateLimitError" in names or any(m in text for m in _QUOTA_MARKERS):
+        return 429, (
+            "Gemini rechazó el pedido por límite de uso (cuota). Esperá un minuto y probá de nuevo. "
+            "Si sigue pasando, revisá en Google AI Studio que tu clave tenga cuota para el modelo "
+            f"'{settings.gemini_chat_model}' o cambiá GEMINI_CHAT_MODEL en .env."
+        )
+    if names & {"ModelAuthenticationError", "ModelPermissionDeniedError"} or any(m in text for m in _AUTH_MARKERS):
+        return 503, "La clave de Gemini no es válida o no tiene permisos. Revisá GOOGLE_API_KEY en .env y reiniciá la API."
+    if "ModelNotFoundError" in names or any(m in text for m in _NOT_FOUND_MARKERS):
+        return 503, (
+            f"Gemini no encontró el modelo '{settings.gemini_chat_model}' o '{settings.gemini_embedding_model}' "
+            "para tu clave. Cambiá GEMINI_CHAT_MODEL o GEMINI_EMBEDDING_MODEL en .env."
+        )
+    if "ModelTimeoutError" in names or any(m in text for m in _TIMEOUT_MARKERS):
+        return 504, "Gemini tardó demasiado en responder. Probá de nuevo en unos segundos."
+    return None
