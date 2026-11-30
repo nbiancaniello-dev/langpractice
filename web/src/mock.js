@@ -6,6 +6,8 @@
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
+// Canned answers mirror the seed data (db/init/02_seed.sql) and data/docs/,
+// so the demo shows the same facts the real assistant would find.
 const CANNED = [
   {
     match: /horario|abren|cierran|sábado|domingo/i,
@@ -13,16 +15,16 @@ const CANNED = [
       intent: 'faq',
       sources: ['sobre-la-tienda.md'],
       answer:
-        'Los **sábados** abrimos de **9 a 14 h**. De lunes a viernes, de 8:30 a 20:30. Los domingos el local está cerrado.',
+        'Los **sábados** abrimos de **9:00 a 14:00**. De lunes a viernes, de 8:30 a 20:30. Domingos y feriados el local está cerrado.',
     },
   },
   {
     match: /env[ií]o|caballito|retiro/i,
     answer: {
       intent: 'faq',
-      sources: ['envios-y-retiros.md', 'preguntas-frecuentes.md'],
+      sources: ['envios-y-retiros.md'],
       answer:
-        'El envío a **Caballito** cuesta **$2.500** y llega en el día si pedís antes de las 13 h.\n\n- Compras de más de $40.000: envío gratis.\n- También podés retirar por el local sin cargo.',
+        'El envío a **Caballito** cuesta **$2.500**.\n\n- Es **gratis** en compras desde $40.000.\n- Si confirmás el pedido antes de las 14:00, llega en el día.\n- También podés retirarlo por el local sin cargo.',
     },
   },
   {
@@ -31,7 +33,7 @@ const CANNED = [
       intent: 'order_status',
       sources: [],
       answer:
-        'Tu pedido **P-1038** está **enviado**. Salió hoy a las 11:20 y debería llegar antes de las 18 h.',
+        'Tu pedido **P-1038** está **enviado**: ya salió del local con el repartidor.\n\n- 3 × Yogur natural 1 kg ($3.100 c/u)\n- Código de seguimiento: **CA563102056AR**',
     },
   },
   {
@@ -40,7 +42,7 @@ const CANNED = [
       intent: 'inventory',
       sources: [],
       answer:
-        'Hay **6 productos** por debajo del stock mínimo:\n\n| Producto | Stock | Mínimo |\n|---|---:|---:|\n| Yerba mate 1 kg | 4 | 10 |\n| Dulce de leche 400 g | 3 | 8 |\n| Leche entera 1 L | 6 | 20 |\n| Pan lactal | 2 | 6 |\n| Queso cremoso (kg) | 1 | 3 |\n| Aceite de girasol 1,5 L | 5 | 12 |',
+        'Hay **6 productos** por debajo del stock mínimo:\n\n| Producto | Stock | Mínimo |\n|---|---:|---:|\n| Arroz largo fino 1 kg | 4 | 12 |\n| Avena arrollada 1 kg | 0 | 8 |\n| Café molido 500 g | 3 | 8 |\n| Papel higiénico x4 | 5 | 10 |\n| Almendras 250 g | 2 | 5 |\n| Jugo de naranja 1 L | 9 | 10 |\n\nLa avena está **sin stock**.',
     },
   },
   {
@@ -49,7 +51,7 @@ const CANNED = [
       intent: 'sales',
       sources: [],
       answer:
-        'Los más vendidos de noviembre:\n\n1. **Yerba mate 1 kg**: 48 unidades\n2. **Leche entera 1 L**: 41 unidades\n3. **Pan lactal**: 33 unidades',
+        'Los más vendidos de noviembre (sin pedidos cancelados):\n\n1. **Yogur natural 1 kg**: 19 unidades ($58.900)\n2. **Harina de almendras 500 g**: 12 unidades ($105.600)\n3. **Avena arrollada 1 kg**: 8 unidades ($19.200)\n4. **Arroz largo fino 1 kg**: 8 unidades ($15.200)\n5. **Granola sin azúcar 500 g**: 7 unidades ($37.800)',
     },
   },
   {
@@ -58,7 +60,7 @@ const CANNED = [
       intent: 'faq',
       sources: ['cambios-y-devoluciones.md'],
       answer:
-        'Los productos **frescos** se pueden devolver solo si llegaron en mal estado, avisando dentro de las **24 h** de recibidos.',
+        'Para los **productos frescos** (lácteos, quesos, fiambres) solo aceptamos reclamos dentro de las **24 horas**, y únicamente si el producto llegó en mal estado o vencido.',
     },
   },
 ]
