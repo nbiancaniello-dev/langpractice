@@ -56,6 +56,19 @@ npm install
 npm run dev                             # http://localhost:5173 (proxies /api to :8000)
 ```
 
+### UI demo mode (no backend)
+
+To try the UI without the API or a Gemini key, set `VITE_MOCK_API=true`. `sendMessage` then returns canned Spanish answers after a short delay, and the UI shows a "Modo demo" note. The flag is read at build time, so it works for both the dev server and a built bundle:
+
+```bash
+cd web
+VITE_MOCK_API=true npm run dev          # or: VITE_MOCK_API=true npm run build && npx vite preview
+```
+
+In demo mode, open `/?demo` (customer) or `/?demo=dueno` (owner) to start from a sample conversation. Never set the flag in the Docker build.
+
+Chats and their thread ids are saved per role in the browser's `localStorage`, so a reload keeps the conversation. "Nueva conversación" clears the current role's chat and starts a new LangGraph thread.
+
 ## Project layout
 
 ```
@@ -91,7 +104,7 @@ Sample questions:
 - [ ] 2. Document ingestion + RAG answers with sources
 - [ ] 3. Intent classifier + routed LangGraph graph + Postgres checkpointer (`POST /chat`)
 - [ ] 4. Order lookup and owner tools (stock, sales)
-- [ ] 5. UI wired to the chat: intent and sources shown per answer
+- [x] 5. UI wired to the chat: Markdown answers, intent and sources per answer, chats saved per role, demo mode
 - [ ] 6. Tests + architecture notes
 
 Later: human-in-the-loop approval for refunds, long-term memory, streaming, LangSmith tracing.
