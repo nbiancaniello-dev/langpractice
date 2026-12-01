@@ -27,6 +27,7 @@ from langchain_core.retrievers import BaseRetriever
 from langchain_core.runnables import Runnable, RunnableLambda, RunnablePassthrough
 from langchain_postgres import PGVector
 from langchain_text_splitters import MarkdownHeaderTextSplitter, RecursiveCharacterTextSplitter
+from langsmith import traceable
 from sqlalchemy import Engine, create_engine, inspect, text
 
 COLLECTION_NAME = "store_docs"
@@ -106,6 +107,17 @@ def get_vector_store(
     )
 
 
+# Not a LangChain Runnable, so LangSmith wouldn't see it on its own. @traceable makes
+# indexing its own trace (a no-op when tracing is off). Only the folder and
+# collection are logged, not the embeddings client or the connection string.
+@traceable(
+    name="ingest_documents",
+    run_type="chain",
+    process_inputs=lambda inputs: {
+        "docs_dir": str(inputs.get("docs_dir")),
+        "collection_name": inputs.get("collection_name", COLLECTION_NAME),
+    },
+)
 def ingest_documents(
     docs_dir: str | Path,
     embeddings: Embeddings,

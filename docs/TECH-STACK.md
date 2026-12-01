@@ -9,7 +9,7 @@ For the diagrams, see [ARCHITECTURE.md](ARCHITECTURE.md).
 1. [The stack at a glance](#1-the-stack-at-a-glance)
 2. [LangChain: the building blocks](#2-langchain-the-building-blocks)
 3. [LangGraph: the orchestration](#3-langgraph-the-orchestration)
-4. [LangSmith: observability (not used yet)](#4-langsmith-observability-not-used-yet)
+4. [LangSmith: observability](#4-langsmith-observability)
 5. [Why not Google ADK?](#5-why-not-google-adk)
 6. [The rest of the stack](#6-the-rest-of-the-stack)
 7. [Questions you may be asked](#7-questions-you-may-be-asked)
@@ -24,7 +24,7 @@ For the diagrams, see [ARCHITECTURE.md](ARCHITECTURE.md).
 | Embeddings | `gemini-embedding-001` (768 dims) | Turn document chunks and questions into vectors | OpenAI embeddings, local sentence-transformers |
 | LLM building blocks | **LangChain 1.x** | Model interface, prompts, LCEL chains, tools, structured output, RAG pieces, `create_agent` | Calling the Gemini SDK directly |
 | Orchestration | **LangGraph 1.x** | The routed graph, conversation state, memory (checkpoints) | Google ADK, plain Python `if/else`, CrewAI |
-| Observability | **LangSmith** (not enabled) | Would trace every node, prompt, tool call and token count | OpenTelemetry + Logfire/Langfuse, plain logs |
+| Observability | **LangSmith** (optional, off by default) | Traces every node, prompt, tool call and token count, grouped by conversation | OpenTelemetry + Logfire/Langfuse, plain logs |
 | Vector store | Postgres + **pgvector** via `langchain-postgres` | Store and search document vectors | Chroma, Pinecone, Qdrant, FAISS |
 | Memory store | Postgres via `langgraph-checkpoint-postgres` | Save the graph state per conversation | Redis, SQLite, in-memory |
 | API | **FastAPI** + Pydantic | HTTP endpoints, validation, error mapping | Flask, Django |
@@ -96,31 +96,37 @@ LangGraph runs an application as a **graph of steps (nodes) that share a typed s
 
 ---
 
-## 4. LangSmith: observability (not used yet)
+## 4. LangSmith: observability
 
-### Current status
-**LangSmith is not enabled in this project.** The `langsmith` package is installed as a dependency of LangChain, but nothing sends traces. Today, observability is the API logs (with full tracebacks on failure) and the `intent` / `sources` fields returned to the UI.
+### Status
+**LangSmith tracing is built in and off by default.** Two environment variables turn it on (see the README section *Tracing with LangSmith*). With it off, nothing leaves the API.
 
-### What it would add
-LangSmith is LangChain's hosted tracing and evaluation platform. With tracing on, each chat turn would show up as a tree: the graph run → `classify_intent` (prompt, structured result, latency, tokens) → `rag_answer` (retrieved chunks, final prompt, answer) or the agent loop (each tool call with arguments and result). The first-run 504 would have shown up there right away as a failing `classify_intent` call with its retries.
+### What it is
+LangSmith is LangChain's hosted platform for tracing and evaluating LLM applications. LangChain and LangGraph report every run to it automatically when tracing is enabled: every graph node, prompt, model call (with tokens and latency), retriever call and tool call, as a tree per request.
 
-### How to enable it (no code changes)
-LangChain and LangGraph pick it up from environment variables. Add these to `.env` and restart the API:
+### Where it is used here
 
-```bash
-LANGSMITH_TRACING=true
-LANGSMITH_API_KEY=<your LangSmith key>
-LANGSMITH_PROJECT=langpractice   # optional, defaults to "default"
-```
+| What | Why | File |
+|---|---|---|
+| `LANGSMITH_TRACING` / `LANGSMITH_API_KEY` / `LANGSMITH_PROJECT` | Turns tracing on with no code change | [`.env.example`](../.env.example) |
+| Root run named `chat_turn`, tag `role:<role>`, metadata `thread_id` + `role` | One trace per turn; LangSmith's **Threads** view groups the turns of a conversation by the `thread_id` metadata key, which must be on every run, and LangChain passes config metadata down to child runs | [`tracing.py`](../api/app/tracing.py) `turn_config`, [`graph.py`](../api/app/graph.py) `ask` |
+| Our own run id per turn → `X-Trace-Id` header, API logs, UI error bubble | Goes from a user's error report or a log line straight to the exact trace | [`main.py`](../api/app/main.py) `chat` |
+| `@traceable` on `ingest_documents` | Document indexing isn't a LangChain Runnable, so it is instrumented explicitly | [`rag.py`](../api/app/rag.py) |
+| `wait_for_all_tracers()` on shutdown | Traces are sent in a background thread; this sends what's still queued | [`tracing.py`](../api/app/tracing.py) `flush` |
+| `/health` → `langsmith_tracing` + a startup log line | Shows at a glance whether traces are being sent, and warns if the key is missing | [`main.py`](../api/app/main.py), [`tracing.py`](../api/app/tracing.py) |
 
-Sources: [LangGraph observability](https://docs.langchain.com/oss/python/langgraph/observability/index.html), [Trace with LangGraph](https://docs.langchain.com/langsmith/trace-with-langgraph).
+### Why use it (the defense)
+- **The first real bug would have taken seconds to find.** The first live run returned a 504: Gemini answered "503 high demand" and the client kept retrying with no timeout. In a trace that is one red `classify_intent` model call with its retries and durations. Without tracing, it took reading container logs.
+- **LLM bugs are usually about inputs, not code.** Wrong intent, a bad retrieved chunk, a tool called with the wrong argument. Traces show the exact prompt, the retrieved documents and the tool arguments, which logs don't.
+- **Cost and latency per node.** Token counts and timings per step show where time and money go (classifier vs answer vs tools).
+- **It is the basis for evaluations.** Traced questions can become a dataset to test prompt or model changes against (the next step on the roadmap).
 
-### Why it is off by default (the defense)
-- **Privacy.** Traces contain the full prompts and answers. Here that includes customer emails and order details. Sending that to a third-party SaaS should be a conscious choice, not a default.
-- **Zero-setup demo.** The project should run with only a Gemini key.
-- **Vendor-neutral alternative.** LangSmith can also export OpenTelemetry. With `LANGSMITH_OTEL_ENABLED=true` and `LANGSMITH_OTEL_ONLY=true`, traces go to any OTel backend (for example Logfire or a self-hosted collector) without a LangSmith account. Source: [Logfire LangGraph integration](https://pydantic.dev/docs/logfire/integrations/llms/langgraph/).
+### What it costs
+- **Privacy.** Traces contain prompts and answers. Here that includes customer emails and order details, sent to a third-party SaaS. Mitigations available today: tracing is **off by default**, and `LANGSMITH_HIDE_INPUTS=true` / `LANGSMITH_HIDE_OUTPUTS=true` keep only the run tree, timings, metadata and errors. ([LangSmith: prevent logging of sensitive data](https://docs.langchain.com/langsmith/mask-inputs-outputs))
+- **A hosted dependency.** It needs an account and an API key, and data leaves your infrastructure. Alternatives: LangSmith self-hosted, or OpenTelemetry export (`LANGSMITH_OTEL_ENABLED=true`, `LANGSMITH_OTEL_ONLY=true`) to any OTel backend without a LangSmith account. ([Logfire LangGraph integration](https://pydantic.dev/docs/logfire/integrations/llms/langgraph/))
+- **Volume.** Every turn is a trace. With real traffic you'd sample (`LANGSMITH_TRACING_SAMPLING_RATE`) or trace selectively.
 
-**Recommended next step:** enable it in development to debug prompts and measure latency per node, and keep it off (or OTel-only, self-hosted) where real customer data flows.
+Sources: [LangGraph observability](https://docs.langchain.com/oss/python/langgraph/observability/index.html), [Configure threads](https://docs.langchain.com/langsmith/threads), [Create an account and API key](https://docs.langchain.com/langsmith/create-account-api-key).
 
 ---
 
@@ -189,10 +195,10 @@ The LangGraph checkpointer saves the state after every node in Postgres, keyed b
 Each call has a 25 s timeout and at most 2 attempts. Then the same step runs on the fallback model. If that fails too, the API returns a specific error (429 quota, 503 overloaded or bad key, 504 timeout), and the UI shows it in Spanish with a retry button. See diagram 7 in ARCHITECTURE.md.
 
 **How do you know the RAG answer isn't made up?**
-The prompt tells the model to answer only from the retrieved context and to say when the information isn't there. The answer comes with the source files. When the model says it didn't find the information, the sources are hidden. It is not a guarantee, and LangSmith evaluations would be the next step to measure it.
+The prompt tells the model to answer only from the retrieved context and to say when the information isn't there. The answer comes with the source files. When the model says it didn't find the information, the sources are hidden. It is not a guarantee. With tracing on, LangSmith shows the retrieved chunks next to each answer, and LangSmith evaluations would be the next step to measure it.
 
 **How is it tested without an API key?**
 Fake chat models and fake embeddings stand in for Gemini, and the real graph, tools and Postgres queries run against them. CI runs 89 tests on every push. The live behaviour is checked with `scripts/smoke_test.sh` and a real key.
 
 **What would you change for production?**
-Real authentication instead of the role in the request; auth on `/ingest`; a retention policy for checkpoints; tracing (LangSmith or OTel); question rewriting so follow-up questions retrieve well; and human approval (`interrupt`) before any action that changes data.
+Real authentication instead of the role in the request; auth on `/ingest`; a retention policy for checkpoints; LangSmith evaluations on a dataset of real questions (and trace sampling or masking); question rewriting so follow-up questions retrieve well; and human approval (`interrupt`) before any action that changes data.

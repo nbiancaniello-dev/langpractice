@@ -92,7 +92,13 @@ export default function App() {
         sources: res.sources ?? [],
       })
     } catch (err) {
-      append(forRole, { from: 'bot', error: true, text: errorMessage(err), retryText: message })
+      append(forRole, {
+        from: 'bot',
+        error: true,
+        text: errorMessage(err),
+        retryText: message,
+        traceId: err?.traceId ?? null,
+      })
     } finally {
       setPendingRole(null)
       inputRef.current?.focus()

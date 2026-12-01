@@ -15,6 +15,11 @@ export default function Mensaje({ msg, onRetry }) {
     return (
       <div className="msg bot error" role="alert">
         <p>{msg.text}</p>
+        {msg.traceId && (
+          <p className="trace-id">
+            ID de traza: <code>{msg.traceId}</code>
+          </p>
+        )}
         {onRetry && (
           <button type="button" className="retry" onClick={onRetry}>
             Reintentar

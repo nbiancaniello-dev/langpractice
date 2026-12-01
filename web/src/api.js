@@ -11,13 +11,17 @@ export const MOCK_API = import.meta.env.VITE_MOCK_API === 'true'
  * - `unconfigured`: 503, the API is up but Gemini or its database is not available (`message` says which)
  * - `unavailable`: 404, the chat endpoint does not exist yet
  * - `server`: any other non-2xx answer
+ *
+ * `traceId` is the API's `X-Trace-Id` header: the LangSmith run id of the turn
+ * (and the id in the API logs), shown under the error so it can be looked up.
  */
 export class ApiError extends Error {
-  constructor(kind, message, status) {
+  constructor(kind, message, status, traceId = null) {
     super(message)
     this.name = 'ApiError'
     this.kind = kind
     this.status = status
+    this.traceId = traceId
   }
 }
 
@@ -54,7 +58,8 @@ export async function sendMessage({ threadId, role, message }) {
   if (res.ok) return res.json()
 
   const detail = await readDetail(res)
-  if (res.status === 503) throw new ApiError('unconfigured', detail, 503)
-  if (res.status === 404) throw new ApiError('unavailable', detail, 404)
-  throw new ApiError('server', detail, res.status)
+  const traceId = res.headers.get('X-Trace-Id')
+  if (res.status === 503) throw new ApiError('unconfigured', detail, 503, traceId)
+  if (res.status === 404) throw new ApiError('unavailable', detail, 404, traceId)
+  throw new ApiError('server', detail, res.status, traceId)
 }

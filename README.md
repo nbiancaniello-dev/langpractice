@@ -20,6 +20,7 @@ It runs with one `docker compose up` (FastAPI + React + Postgres/pgvector) and u
 - **Owner tools** over SQL: products below minimum stock, best sellers, sales summary. Read-only and parameterized.
 - **Conversation memory** per thread, saved in Postgres by a LangGraph checkpointer, so a follow-up like "mi email es ..." continues the previous turn.
 - **Chat UI** (React): Markdown answers with tables, the detected intent and the sources under each answer, one saved chat per role, and a demo mode that needs no backend.
+- **Tracing with LangSmith (optional).** Two environment variables send every turn to LangSmith: graph nodes, prompts, tool calls, latency and tokens, grouped by conversation. Every chat response carries an `X-Trace-Id`, and the UI shows it under errors.
 - **Tests without an API key**: every LLM and embedding call in the test suite uses fakes. CI runs them on every push.
 
 ## What this demonstrates
@@ -44,6 +45,14 @@ It runs with one `docker compose up` (FastAPI + React + Postgres/pgvector) and u
 | Checkpointer (`PostgresSaver`) and `thread_id` for conversation memory | [`api/app/main.py`](api/app/main.py) (`lifespan`, `init_checkpointer`), [`api/app/graph.py`](api/app/graph.py) (`thread_config`) |
 | `InMemorySaver` for tests | [`api/tests/test_graph.py`](api/tests/test_graph.py) |
 | Drawing the graph (`get_graph().draw_mermaid()`) | [`api/app/graph.py`](api/app/graph.py) (`python -m app.graph`) |
+
+| LangSmith concept | Where |
+|---|---|
+| Automatic tracing of LangChain/LangGraph runs from env vars | [`.env.example`](.env.example) |
+| Run name, tags and `thread_id` metadata per turn (Threads view) | [`api/app/tracing.py`](api/app/tracing.py) (`turn_config`), [`api/app/graph.py`](api/app/graph.py) (`ask`) |
+| Own run id per turn returned as `X-Trace-Id` | [`api/app/main.py`](api/app/main.py) (`chat`) |
+| `@traceable` for code outside LangChain (document indexing) | [`api/app/rag.py`](api/app/rag.py) (`ingest_documents`) |
+| Flushing queued traces on shutdown (`wait_for_all_tracers`) | [`api/app/tracing.py`](api/app/tracing.py) (`flush`) |
 
 ## Architecture
 
@@ -150,6 +159,7 @@ api/            FastAPI app (LangChain/LangGraph code goes in app/)
     store_repo.py  read-only SQL for orders, stock and sales
     tools.py    LangChain @tools + CUSTOMER_TOOLS / OWNER_TOOLS
     graph.py    LangGraph StateGraph: classifier, routing, agents, fallback
+    tracing.py  LangSmith run names, thread metadata, trace ids, flush
   tests/
 web/            React (Vite) UI, served by nginx in Docker
 db/init/        schema + seed SQL (products, customers, orders, `ventas` view)
@@ -283,6 +293,30 @@ Sample questions:
 
 Two explicit lists decide who gets what: `CUSTOMER_TOOLS = [consultar_pedido]` and `OWNER_TOOLS` with the other three. The graph binds a list based on the request's role, so a customer's agent never has the owner tools bound and can't call them, whatever the prompt says. All queries are fixed and parameterized (the LLM never writes SQL), the connections are opened read-only, cancelled orders are excluded from sales, and dates use the store's time zone (Buenos Aires).
 
+## Tracing with LangSmith
+
+LangSmith shows what happened inside each chat turn: which node ran, the exact prompts, what the classifier returned, every tool call with its arguments and result, retries, errors, latency and token counts. LangChain and LangGraph report to it on their own; the project only adds names, metadata and a trace id.
+
+**Turn it on:**
+1. Create a free account at [smith.langchain.com](https://smith.langchain.com), then go to **Settings → API Keys → Create API Key**.
+2. In `.env`:
+   ```
+   LANGSMITH_TRACING=true
+   LANGSMITH_API_KEY=lsv2_...
+   LANGSMITH_PROJECT=langpractice
+   ```
+   If your LangSmith account is in the EU region, also set `LANGSMITH_ENDPOINT=https://eu.api.smith.langchain.com`.
+3. Restart the API: `docker compose up -d api`. The log says `LangSmith tracing is on: project=langpractice …`, and `/health` returns `"langsmith_tracing": true`.
+
+**What you get:**
+- **One trace per chat turn**, named `chat_turn`, tagged `role:cliente` or `role:dueno`. Inside it you see `classify_intent`, the chosen node, and the agent's model and tool calls.
+- **Threads.** Every run carries `thread_id` metadata (`<role>:<thread_id>`), so the **Threads** tab shows whole conversations, turn by turn.
+- **Indexing** of the store documents shows up as its own `ingest_documents` trace.
+
+**Finding the trace of a problem:** every `/chat` response, errors included, has an `X-Trace-Id` header. The UI shows it under error messages (*ID de traza*), and the API log prints it with the traceback (`Chat turn failed (trace_id=…)`). In LangSmith, open the project and filter runs by that ID (it is the run ID of the `chat_turn` root run).
+
+**Privacy:** traces contain the prompts and answers, which here include customer emails and order details. Set `LANGSMITH_HIDE_INPUTS=true` and `LANGSMITH_HIDE_OUTPUTS=true` to keep only the run tree, timings, metadata and errors. Tracing is off by default.
+
 ## Roadmap
 
 - [x] 1. Scaffold: docker compose, `/health`, seed data, UI skeleton
@@ -291,13 +325,14 @@ Two explicit lists decide who gets what: `CUSTOMER_TOOLS = [consultar_pedido]` a
 - [x] 4. Order lookup and owner tools (stock, sales)
 - [x] 5. UI wired to the chat: Markdown answers, intent and sources per answer, chats saved per role, demo mode
 - [x] 6. Independent review, CI, smoke test and docs
+- [x] 7. LangSmith tracing (optional, env vars)
 
 ## Next ideas
 
 - **Question rewriting for follow-ups in RAG.** The RAG node only sends the last message to the retriever, so "¿y los domingos?" after a question about hours retrieves poorly. A small "condense question" step that rewrites the follow-up with the history would fix it.
 - **Human-in-the-loop with `interrupt`.** For example, an owner action such as approving a refund pauses the graph with `interrupt()` and resumes with `Command(resume=...)` after a confirmation in the UI.
 - **Streaming.** Stream tokens (`stream_mode="messages"`) to the UI over Server-Sent Events instead of waiting for the full answer.
-- **LangSmith.** Set `LANGSMITH_TRACING=true` and an API key to trace every node, model call and tool call.
+- **LangSmith evaluations.** Tracing is in; the next step is a dataset of real questions with expected intents and answers, and evaluators run on every change.
 - **Real auth instead of the role in the request.** Today the client says whether it is `cliente` or `dueno`. A real deployment would take the role from a login (for example a JWT) and tie customers to their own orders.
 
 ## License
