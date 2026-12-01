@@ -41,6 +41,7 @@ flowchart LR
         repo["store_repo.py<br/>read-only SQL"]
         llmpy["llm.py<br/>Gemini factories,<br/>timeouts, error mapping"]
         config["config.py<br/>Settings (.env)"]
+        tracingpy["tracing.py<br/>LangSmith run names,<br/>thread metadata, trace ids"]
     end
 
     subgraph db["db — Postgres 17 + pgvector"]
@@ -50,6 +51,7 @@ flowchart LR
     end
 
     gemini{{"Google Gemini API<br/>chat + embeddings"}}
+    langsmith{{"LangSmith<br/>(optional tracing)"}}
 
     user --> app
     app --> apijs & msg & storage
@@ -67,12 +69,16 @@ flowchart LR
     repo -- "psycopg (read-only)" --> storetables
     main -- "PostgresSaver" --> checkpoints
     llmpy -- "HTTPS" --> gemini
+    main --> tracingpy
+    graphpy --> tracingpy
+    tracingpy -. "traces (background thread),<br/>only if LANGSMITH_TRACING=true" .-> langsmith
 ```
 
 **Reading it:**
 - **`main.py` is the only HTTP layer.** It validates input, builds the graph once, and turns errors into HTTP codes. It contains no AI logic.
 - **`graph.py` orchestrates.** It decides *which* step runs. It calls `rag.py` for document answers and binds `tools.py` to its agents.
 - **`llm.py` is the only module that knows about Gemini.** Swapping provider means changing this file (plus `config.py`), because every other module receives a LangChain `BaseChatModel` / `Embeddings` interface.
+- **LangSmith is optional and passive.** When tracing is on, LangChain and LangGraph send every run in a background thread. `tracing.py` only adds names, `thread_id` metadata and a trace id per turn, and flushes on shutdown. With tracing off nothing is sent.
 - **Postgres has three uses**, all in one database: store data (read-only), document vectors (pgvector), and conversation checkpoints (LangGraph).
 
 ---
@@ -85,6 +91,7 @@ flowchart LR
 flowchart TB
     browser(["Browser<br/>http://localhost:8080"])
     gemini{{"generativelanguage.googleapis.com<br/>(Gemini API, HTTPS)"}}
+    langsmith{{"api.smith.langchain.com<br/>(LangSmith, HTTPS, optional)"}}
 
     subgraph host["Docker host (docker compose)"]
         subgraph netw["compose network"]
@@ -95,7 +102,7 @@ flowchart TB
         vol[("«volume» pgdata")]
         initsql[/"./db/init/*.sql<br/>(schema + seed, first start only)"/]
         docs[/"./data/docs/*.md<br/>(mounted read-only)"/]
-        envf[/".env<br/>GOOGLE_API_KEY, models, …"/]
+        envf[/".env<br/>GOOGLE_API_KEY, models,<br/>LANGSMITH_*, …"/]
     end
 
     browser -- "GET / (static files)" --> web
@@ -103,6 +110,7 @@ flowchart TB
     web -- "proxy /api/* → http://api:8000/<br/>read timeout 180 s" --> api
     api -- "postgresql://db:5432" --> db
     api -- "HTTPS" --> gemini
+    api -. "traces if LANGSMITH_TRACING=true" .-> langsmith
     db --- vol
     initsql -. "docker-entrypoint-initdb.d" .-> db
     docs -. "/data/docs" .-> api
@@ -216,6 +224,16 @@ classDiagram
         +describe_gemini_error(exc) (status, detail) | None
     }
 
+    class tracing {
+        «module»
+        +TURN_RUN_NAME = "chat_turn"
+        +tracing_enabled() bool
+        +new_trace_id() UUID
+        +turn_config(role, checkpoint_thread_id, trace_id) dict
+        +log_status()
+        +flush()
+    }
+
     class BaseChatModel { «library» langchain_core }
     class Embeddings { «library» langchain_core }
     class BaseRetriever { «library» langchain_core }
@@ -259,6 +277,8 @@ classDiagram
     rag ..> Runnable : LCEL chain
     tools ..> BaseTool : @tool
     tools ..> store_repo
+    main ..> tracing : trace id, log_status, flush
+    graph ..> tracing : turn_config in ask()
 ```
 
 **Key design points visible in the diagram:**
@@ -349,7 +369,8 @@ sequenceDiagram
         end
         M->>G: build_graph(chat_model, retriever, checkpointer, fallback_model)
     end
-    M->>G: ask(thread_id, role, message)
+    M->>M: trace_id = new_trace_id()
+    M->>G: ask(thread_id, role, message, trace_id)
     G->>CP: load state for "cliente:<thread_id>"
     G->>GM: classify_intent (structured output → IntentClassification)
     GM-->>G: {intent: "faq"}
@@ -363,7 +384,7 @@ sequenceDiagram
     R-->>G: {answer, sources}
     G->>CP: save state (messages + intent + sources)
     G-->>M: {answer, intent: "faq", sources: ["sobre-la-tienda.md", …]}
-    M-->>W: 200 ChatResponse
+    M-->>W: 200 ChatResponse + X-Trace-Id header
     W-->>U: answer + "Preguntas frecuentes" label + source chips
 ```
 

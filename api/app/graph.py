@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+import uuid
 from typing import Annotated, Any, Literal, TypedDict
 
 from langchain.agents import create_agent
@@ -42,7 +43,7 @@ from langgraph.graph.message import add_messages
 from langgraph.graph.state import CompiledStateGraph
 from pydantic import BaseModel, Field
 
-from app import rag
+from app import rag, tracing
 from app.tools import CUSTOMER_TOOLS, OWNER_TOOLS, store_today
 
 Role = Literal["cliente", "dueno"]
@@ -326,11 +327,24 @@ def thread_config(role: Role, thread_id: str) -> dict[str, Any]:
     return {"configurable": {"thread_id": checkpoint_thread_id(role, thread_id)}}
 
 
-def ask(graph: CompiledStateGraph, thread_id: str, role: Role, message: str) -> dict[str, Any]:
-    """Run one chat turn. Returns {answer, intent, sources} (the API contract)."""
+def ask(
+    graph: CompiledStateGraph,
+    thread_id: str,
+    role: Role,
+    message: str,
+    trace_id: uuid.UUID | None = None,
+) -> dict[str, Any]:
+    """Run one chat turn. Returns {answer, intent, sources} (the API contract).
+
+    `trace_id` becomes the LangSmith run id of the turn (see app/tracing.py).
+    """
+    config = {
+        **thread_config(role, thread_id),
+        **tracing.turn_config(role, checkpoint_thread_id(role, thread_id), trace_id),
+    }
     state = graph.invoke(
         {"messages": [HumanMessage(content=message)], "role": role},
-        config=thread_config(role, thread_id),
+        config=config,
     )
     return {
         "answer": _text(state["messages"][-1]),

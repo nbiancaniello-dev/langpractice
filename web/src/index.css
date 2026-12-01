@@ -181,3 +181,15 @@ button:disabled { cursor: default; }
   .md th, .md td { padding: 6px 8px; }
   .composer button { padding: 0 14px; }
 }
+
+/* Trace id under an error: lets the user report it, and the developer find it in LangSmith or the logs. */
+.msg.error .trace-id {
+  margin: 4px 0 0;
+  font-size: 0.75rem;
+  opacity: 0.8;
+  overflow-wrap: anywhere;
+}
+.msg.error .trace-id code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  user-select: all;
+}

@@ -12,7 +12,7 @@ from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 from pydantic import BaseModel, Field, StringConstraints
 
-from app import db, graph, llm, rag
+from app import db, graph, llm, rag, tracing
 from app.config import get_settings
 
 logger = logging.getLogger("uvicorn.error")
@@ -58,10 +58,12 @@ async def lifespan(app: FastAPI):
     )
     app.state.checkpointer = None
     app.state.chat_graph = None
+    tracing.log_status()
     init_checkpointer(app)
     try:
         yield
     finally:
+        tracing.flush()  # send the LangSmith traces still queued
         app.state.pool.close()
         app.state.pool = None
 
@@ -86,6 +88,7 @@ class Health(BaseModel):
     status: str
     database: str
     gemini_configured: bool
+    langsmith_tracing: bool
 
 
 @app.get("/health", response_model=Health)
@@ -97,6 +100,7 @@ def health(response: Response) -> Health:
         status="ok" if database_ok else "degraded",
         database="ok" if database_ok else "unreachable",
         gemini_configured=get_settings().gemini_configured,
+        langsmith_tracing=tracing.tracing_enabled(),
     )
 
 
@@ -196,28 +200,43 @@ class ChatResponse(BaseModel):
     sources: list[str] = Field(default_factory=list)
 
 
+TRACE_HEADER = "X-Trace-Id"
+
+
 @app.post("/chat", response_model=ChatResponse)
 def chat(
     body: ChatRequest,
+    response: Response,
     graph_provider: Annotated[GraphProvider, Depends(get_graph_provider)],
 ) -> ChatResponse:
-    """One chat turn. The conversation is kept per `thread_id` by the checkpointer."""
+    """One chat turn. The conversation is kept per `thread_id` by the checkpointer.
+
+    Every answer, error or not, carries an `X-Trace-Id` header: the LangSmith run id
+    of the turn when tracing is on, and the id in the API logs either way.
+    """
+    trace_id = tracing.new_trace_id()
+    trace_header = {TRACE_HEADER: str(trace_id)}
+    response.headers.update(trace_header)
     try:
         chat_graph = graph_provider()  # 503 when Gemini or Postgres isn't available
-        result = graph.ask(chat_graph, body.thread_id, body.role, body.message)
-    except HTTPException:
+        result = graph.ask(chat_graph, body.thread_id, body.role, body.message, trace_id=trace_id)
+    except HTTPException as exc:
+        exc.headers = {**(exc.headers or {}), **trace_header}
         raise
     except Exception as exc:
         # Gemini errors (invalid key, quota, timeouts, also while indexing the documents
         # on first use) or a database failure mid-turn.
         # Log the details and give the client a JSON error instead of a bare 500.
-        logger.exception("Chat turn failed (thread_id=%s, role=%s)", body.thread_id, body.role)
+        logger.exception(
+            "Chat turn failed (trace_id=%s, thread_id=%s, role=%s)", trace_id, body.thread_id, body.role
+        )
         known = llm.describe_gemini_error(exc)
         if known:
             status, detail = known
-            raise HTTPException(status_code=status, detail=detail) from exc
+            raise HTTPException(status_code=status, detail=detail, headers=trace_header) from exc
         raise HTTPException(
             status_code=500,
             detail="El asistente tuvo un problema al responder. Probá de nuevo en unos segundos.",
+            headers=trace_header,
         ) from exc
     return ChatResponse(**result)
