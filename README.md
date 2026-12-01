@@ -47,6 +47,8 @@ It runs with one `docker compose up` (FastAPI + React + Postgres/pgvector) and u
 
 ## Architecture
 
+> **Deeper docs:** [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) has UML diagrams (component, deployment, class, state machine, sequence, activity, ER). [docs/TECH-STACK.md](docs/TECH-STACK.md) explains why LangChain, LangGraph and the rest were chosen, LangSmith, how this compares with Google ADK, and likely interview questions.
+
 ```
 ┌────────────┐   /api/*   ┌──────────────────────────────┐        ┌───────────────────────┐
 │  web       │ ─────────► │  api (FastAPI)               │ ─────► │  db (Postgres +       │
@@ -153,7 +155,7 @@ web/            React (Vite) UI, served by nginx in Docker
 db/init/        schema + seed SQL (products, customers, orders, `ventas` view)
 data/docs/      store documents (Markdown) used by the RAG
 scripts/        smoke_test.sh (end-to-end check against a running stack)
-docs/           screenshots
+docs/           architecture (UML), tech-stack rationale, screenshots
 .github/        CI workflow (pytest, web lint + build, docker compose build)
 ```
 
